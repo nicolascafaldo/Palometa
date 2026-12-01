@@ -1,7 +1,7 @@
 # Privacy Policy & Legal Disclaimer — Palometa
 
 **Effective Date:** November 21, 2026  
-**Application:** Palometa (`com.palometa.application`)  
+**Application:** Palometa (`app.palometa.package`)  
 **Developer / Copyright Holder:** Nicolas H. Cafaldo  
 **Contact:** `nicolascafaldo@gmail.com`
 

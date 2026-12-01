@@ -1,6 +1,6 @@
 # Google Play Store Listing — Palometa
 
-Ready-to-paste copy and asset checklist for **Google Play Console** (`com.palometa.application`).
+Ready-to-paste copy and asset checklist for **Google Play Console** (`app.palometa.package`).
 
 ---
 

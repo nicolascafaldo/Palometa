@@ -1,6 +1,6 @@
 # Play Console Declarations & Rollout Checklist — Palometa
 
-Use this guide when filling out **App content**, **Data safety**, and **Release** tracks in Google Play Console for `com.palometa.application`.
+Use this guide when filling out **App content**, **Data safety**, and **Release** tracks in Google Play Console for `app.palometa.package`.
 
 ---
 
