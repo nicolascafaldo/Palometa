@@ -1,6 +1,10 @@
 # Terms of Service — Palometa
 
 **Effective date:** December 1, 2026  
+**Application:** Palometa (`app.palometa.package`)  
+**Developer / Copyright Holder:** Nicolas H. Cafaldo  
+**Contact:** `dev.cafaldo@gmail.com`
+
 
 These Terms of Service (“Terms”) govern your use of the Palometa application (“Palometa,” “we,” “our,” or “the app”). By installing or using Palometa, you agree to these Terms.
 
@@ -79,8 +83,8 @@ You may stop using Palometa at any time by uninstalling it. We may discontinue t
 
 For questions or notices:
 
-- **Name:** [Nicolas H Cafaldo]
-- **Email:** [dev.cafaldo@gmail.com]
+- **Developer / Copyright Holder:** Nicolas H. Cafaldo  
+- **Contact:** `dev.cafaldo@gmail.com`
 - **Repository:** https://github.com/nicolascafaldo/Palometa
 
 ``
