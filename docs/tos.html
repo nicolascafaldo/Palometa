@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Palometa — Terms of Service &amp; Legal Disclaimer</title>
+  <style>
+    :root {
+      --bg: #FBF6F3;
+      --surface: #FFFFFF;
+      --border: #E0CFC8;
+      --ink: #2B2124;
+      --muted: #6B595D;
+      --accent: #C45B56;
+      --accent-soft: #FADBD8;
+      --accent-ink: #5E2220;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 48px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 24px;
+    }
+    h1 { margin-top: 0; font-size: 1.75rem; color: var(--ink); }
+    h2 { margin-top: 1.75rem; font-size: 1.2rem; color: var(--accent); }
+    .meta {
+      font-size: 0.9rem;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+      margin-bottom: 18px;
+    }
+    .notice {
+      background: #FFF8F0;
+      color: #613314;
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin: 16px 0;
+      font-size: 0.95rem;
+    }
+    ul { padding-left: 20px; }
+    li { margin-bottom: 8px; }
+    code {
+      background: #F3E8E3;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 0.9em;
+    }
+    .tag {
+      display: inline-block;
+      background: var(--accent-soft);
+      color: var(--accent-ink);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin-bottom: 10px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Palometa — Terms of Service &amp; Legal Disclaimer</h1>
+    <div class="meta">
+      <strong>Effective Date:</strong> December 1, 2026 &middot;
+      <strong>Package ID:</strong> <code>app.palometa.package</code> &middot;
+      <strong>Developer:</strong> Nicolas H. Cafaldo (<a href="mailto:nicolascafaldo@gmail.com">nicolascafaldo@gmail.com</a>)
+    </div>
+
+    <div class="notice">
+      <strong>Authorized Use Notice:</strong> Palometa is a developer and security auditing utility intended solely for analyzing software you own or are legally authorized to inspect. The developer assumes no responsibility or liability for how third parties or end users operate this app or use any exported outputs.
+    </div>
+
+    <h2>1. Purpose</h2>
+    <p>Palometa is a toolkit for inspecting and exporting Android application packages, including DEX/Dalvik code, ELF binaries, manifest data, strings, and Ghidra workspace artifacts.</p>
+    <p>Palometa is intended for lawful analysis, security research, education, debugging, and authorized reverse engineering.</p>
+
+    <h2>2. Your responsibilities</h2>
+    <p>You may use Palometa only in compliance with applicable law and only for files and devices you own or are authorized to inspect.</p>
+    <p>You are responsible for:</p>
+    <ul>
+      <li>Obtaining all permissions needed to analyze an APK or other materials.</li>
+      <li>Complying with software licenses, copyrights, trademarks, confidentiality obligations, export controls, and anti-circumvention laws.</li>
+      <li>Avoiding unauthorized access to systems or misuse of data extracted from applications.</li>
+      <li>Securely handling sensitive artifacts, credentials, personal data, and intellectual property.</li>
+    </ul>
+    <p>Do not use Palometa to distribute malware, steal credentials, bypass access controls, evade licensing, violate privacy, or infringe the rights of others.</p>
+
+    <h2>3. Local processing and user content</h2>
+    <p>Palometa processes selected files and generated exports locally on the device unless a future feature explicitly says otherwise.</p>
+    <p>You retain responsibility for all files you select and for any output you create or share. You are responsible for maintaining backups and protecting your device and exported files.</p>
+    <p>Before using files containing secrets or personal information, remove or anonymize them or obtain appropriate authorization.</p>
+
+    <h2>4. Intellectual property</h2>
+    <p>You retain ownership of your own files and original content. Palometa does not grant you ownership of a third-party application, binary, source code, or any extracted intellectual property.</p>
+    <p>You may not remove or alter proprietary notices or claim that extracted third-party code is your own.</p>
+
+    <h2>5. Third-party software</h2>
+    <p>Palometa may interact with or bundle tooling such as Ghidra-related files. Third-party software remains subject to its own licenses and terms. We do not control third-party applications or services and are not responsible for them.</p>
+    <p>Using a trademarked name or providing interoperability does not grant you an affiliation or endorsement relationship.</p>
+
+    <h2>6. Disclaimer of warranties</h2>
+    <p>Palometa is provided <strong>"as is" and "as available"</strong>, without warranties of any kind, to the maximum extent permitted by law.</p>
+    <p>We do not guarantee that parsed results will be complete or accurate, that analysis will identify every feature or vulnerability, or that exported files will work with every version of Ghidra or Android tooling.</p>
+    <p>You are responsible for reviewing and validating findings before relying on them.</p>
+
+    <h2>7. Limitation of liability</h2>
+    <p>To the maximum extent permitted by law, we are not liable for indirect, incidental, special, consequential, exemplary, or punitive damages, or for loss of data, profits, reputation, or use arising from your use of Palometa.</p>
+    <p>Your sole remedy for dissatisfaction with Palometa is to stop using it and remove the application.</p>
+    <p>Nothing in these Terms excludes liability that cannot legally be excluded.</p>
+
+    <h2>8. No professional advice</h2>
+    <p>Palometa does not provide legal, security certification, financial, or compliance advice. Analysis results are for informational and investigative purposes.</p>
+
+    <h2>9. Changes</h2>
+    <p>We may update these Terms or change the application. Material changes should be communicated through an app update or release notice where reasonably practicable. Continued use after an update constitutes acceptance of the revised Terms.</p>
+
+    <h2>10. Termination</h2>
+    <p>You may stop using Palometa at any time by uninstalling it. We may discontinue the application or restrict future versions without guaranteeing ongoing availability.</p>
+
+    <h2>11. Governing law</h2>
+    <p><strong>Add your governing jurisdiction here>, for example: "These Terms are governed by the laws of [state/country], excluding conflict-of-law rules."</strong></p>
+
+    <h2>12. Contact</h2>
+    <p>For questions or notices:</p>
+    <p>- <strong>Developer / Copyright Holder:</strong> Nicolas H. Cafaldo</p>
+    <p>- <strong>Contact:</strong> <code>dev.cafaldo@gmail.com</code></p>
+    <p>- <strong>Repository:</strong> <a href="https://github.com/nicolascafaldo/Palometa">https://github.com/nicolascafaldo/Palometa</a></p>
+  </main>
+</body>
+</html>
