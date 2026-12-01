@@ -182,8 +182,46 @@ object BinaryFormatters {
     fun digestBytes(bytes: ByteArray, algorithm: String): String =
         toHexString(MessageDigest.getInstance(algorithm).digest(bytes))
 
-    fun readStreamBounded(input: InputStream, maxBytes: Int = 32 * 1024 * 1024): ByteArray {
-        val out = ByteArrayOutputStream()
+    fun readStreamBounded(
+        input: InputStream,
+        maxBytes: Int = 32 * 1024 * 1024,
+        expectedSize: Long = -1L
+    ): ByteArray {
+        if (maxBytes <= 0) return ByteArray(0)
+        if (expectedSize in 1L..maxBytes.toLong()) {
+            val targetLen = expectedSize.toInt()
+            val direct = ByteArray(targetLen)
+            var total = 0
+            while (total < targetLen) {
+                val n = input.read(direct, total, targetLen - total)
+                if (n <= 0) break
+                total += n
+            }
+            if (total < targetLen) {
+                return direct.copyOf(total)
+            }
+            // Check if stream has extra trailing bytes beyond expectedSize (within maxBytes)
+            val probe = input.read()
+            if (probe < 0 || targetLen >= maxBytes) {
+                return direct
+            }
+            val out = ByteArrayOutputStream(minOf(maxBytes, targetLen + 4096))
+            out.write(direct)
+            out.write(probe)
+            total++
+            val buf = ByteArray(16 * 1024)
+            while (total < maxBytes) {
+                val toRead = minOf(buf.size, maxBytes - total)
+                val n = input.read(buf, 0, toRead)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                total += n
+            }
+            return out.toByteArray()
+        }
+
+        val initialCap = if (expectedSize > maxBytes) maxBytes else minOf(maxBytes, 64 * 1024)
+        val out = ByteArrayOutputStream(initialCap.coerceAtLeast(32))
         val buf = ByteArray(16 * 1024)
         var total = 0
         while (total < maxBytes) {

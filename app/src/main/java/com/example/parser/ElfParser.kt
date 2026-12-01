@@ -3,31 +3,154 @@ package com.example.parser
 import com.example.model.ElfAnalysis
 import com.example.model.ElfSectionInfo
 import com.example.model.ElfSymbolInfo
+import java.io.File
+import java.io.RandomAccessFile
 import java.util.Locale
 
 object ElfParser {
 
-    fun parse(entryPath: String, bytes: ByteArray): ElfAnalysis? {
-        if (bytes.size < 52) return null
-        if (bytes[0] != 0x7F.toByte() ||
-            bytes[1] != 'E'.code.toByte() ||
-            bytes[2] != 'L'.code.toByte() ||
-            bytes[3] != 'F'.code.toByte()
+    private interface ElfSource {
+        val size: Long
+        var littleEndian: Boolean
+        fun u8At(offset: Long): Int
+        fun u16At(offset: Long): Int
+        fun i32At(offset: Long): Int
+        fun u32At(offset: Long): Long
+        fun u64At(offset: Long): Long
+        fun readBytes(offset: Long, len: Int): ByteArray
+        fun readCStringAt(offset: Long, maxLen: Int = 512): String
+    }
+
+    private class ByteArrayElfSource(private val bytes: ByteArray) : ElfSource {
+        private val cursor = BinaryCursor(bytes, littleEndian = true)
+        override val size: Long get() = bytes.size.toLong()
+        override var littleEndian: Boolean
+            get() = cursor.littleEndian
+            set(value) { cursor.littleEndian = value }
+
+        override fun u8At(offset: Long): Int =
+            if (offset < 0 || offset >= bytes.size) 0 else (bytes[offset.toInt()].toInt() and 0xFF)
+
+        override fun u16At(offset: Long): Int =
+            if (offset < 0 || offset + 2 > bytes.size) 0 else cursor.u16At(offset.toInt())
+
+        override fun i32At(offset: Long): Int =
+            if (offset < 0 || offset + 4 > bytes.size) 0 else cursor.i32At(offset.toInt())
+
+        override fun u32At(offset: Long): Long =
+            if (offset < 0 || offset + 4 > bytes.size) 0L else cursor.u32At(offset.toInt())
+
+        override fun u64At(offset: Long): Long =
+            if (offset < 0 || offset + 8 > bytes.size) 0L else cursor.u64At(offset.toInt())
+
+        override fun readBytes(offset: Long, len: Int): ByteArray {
+            if (offset < 0 || len <= 0 || offset >= bytes.size) return ByteArray(0)
+            val safeLen = minOf(len, (bytes.size - offset.toInt()).coerceAtLeast(0))
+            return bytes.copyOfRange(offset.toInt(), offset.toInt() + safeLen)
+        }
+
+        override fun readCStringAt(offset: Long, maxLen: Int): String =
+            if (offset < 0 || offset >= bytes.size) "" else cursor.readCStringAt(offset.toInt(), maxLen)
+    }
+
+    private class RafElfSource(private val raf: RandomAccessFile) : ElfSource {
+        override val size: Long = raf.length()
+        override var littleEndian: Boolean = true
+        private val scratch = ByteArray(8)
+
+        override fun u8At(offset: Long): Int {
+            if (offset < 0 || offset >= size) return 0
+            raf.seek(offset)
+            return raf.read().coerceAtLeast(0)
+        }
+
+        override fun u16At(offset: Long): Int {
+            if (offset < 0 || offset + 2 > size) return 0
+            raf.seek(offset)
+            raf.readFully(scratch, 0, 2)
+            val b0 = scratch[0].toInt() and 0xFF
+            val b1 = scratch[1].toInt() and 0xFF
+            return if (littleEndian) (b1 shl 8) or b0 else (b0 shl 8) or b1
+        }
+
+        override fun u32At(offset: Long): Long {
+            if (offset < 0 || offset + 4 > size) return 0L
+            raf.seek(offset)
+            raf.readFully(scratch, 0, 4)
+            val b0 = scratch[0].toLong() and 0xFFL
+            val b1 = scratch[1].toLong() and 0xFFL
+            val b2 = scratch[2].toLong() and 0xFFL
+            val b3 = scratch[3].toLong() and 0xFFL
+            return if (littleEndian) {
+                (b3 shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+            } else {
+                (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+            }
+        }
+
+        override fun i32At(offset: Long): Int = u32At(offset).toInt()
+
+        override fun u64At(offset: Long): Long {
+            if (offset < 0 || offset + 8 > size) return 0L
+            raf.seek(offset)
+            raf.readFully(scratch, 0, 8)
+            val c = BinaryCursor(scratch, littleEndian = littleEndian)
+            return c.u64At(0)
+        }
+
+        override fun readBytes(offset: Long, len: Int): ByteArray {
+            if (offset < 0 || len <= 0 || offset >= size) return ByteArray(0)
+            val safeLen = minOf(len.toLong(), size - offset).toInt()
+            val out = ByteArray(safeLen)
+            raf.seek(offset)
+            raf.readFully(out)
+            return out
+        }
+
+        override fun readCStringAt(offset: Long, maxLen: Int): String {
+            if (offset < 0 || offset >= size) return ""
+            val safeMax = minOf(maxLen.toLong(), size - offset).toInt()
+            val buf = ByteArray(safeMax)
+            raf.seek(offset)
+            val n = raf.read(buf, 0, safeMax)
+            if (n <= 0) return ""
+            var end = 0
+            while (end < n && buf[end].toInt() != 0) end++
+            return String(buf, 0, end, Charsets.UTF_8)
+        }
+    }
+
+    fun parse(entryPath: String, bytes: ByteArray): ElfAnalysis? =
+        parseSource(entryPath, ByteArrayElfSource(bytes))
+
+    fun parseFile(entryPath: String, file: File): ElfAnalysis? {
+        if (!file.exists() || file.length() < 52) return null
+        return RandomAccessFile(file, "r").use { raf ->
+            parseSource(entryPath, RafElfSource(raf))
+        }
+    }
+
+    private fun parseSource(entryPath: String, src: ElfSource): ElfAnalysis? {
+        if (src.size < 52) return null
+        if (src.u8At(0) != 0x7F ||
+            src.u8At(1) != 'E'.code ||
+            src.u8At(2) != 'L'.code ||
+            src.u8At(3) != 'F'.code
         ) {
             return null
         }
 
-        val eiClass = bytes[4].toInt() and 0xFF
-        val eiData = bytes[5].toInt() and 0xFF
+        val eiClass = src.u8At(4)
+        val eiData = src.u8At(5)
         val is64 = eiClass == 2
         val littleEndian = eiData != 2
-        val cursor = BinaryCursor(bytes, littleEndian = littleEndian)
+        src.littleEndian = littleEndian
 
         val elfClassLabel = if (is64) "ELF64" else "ELF32"
         val endianLabel = if (littleEndian) "LSB (Little Endian)" else "MSB (Big Endian)"
 
-        val eType = cursor.u16At(16)
-        val eMachine = cursor.u16At(18)
+        val eType = src.u16At(16)
+        val eMachine = src.u16At(18)
 
         val entryPoint: Long
         val shOff: Long
@@ -37,25 +160,24 @@ object ElfParser {
         val shStrNdx: Int
 
         if (is64) {
-            if (bytes.size < 64) return null
-            entryPoint = cursor.u64At(24)
-            shOff = cursor.u64At(40)
-            phNum = cursor.u16At(56)
-            shEntSize = cursor.u16At(58)
-            shNum = cursor.u16At(60)
-            shStrNdx = cursor.u16At(62)
+            if (src.size < 64) return null
+            entryPoint = src.u64At(24)
+            shOff = src.u64At(40)
+            phNum = src.u16At(56)
+            shEntSize = src.u16At(58)
+            shNum = src.u16At(60)
+            shStrNdx = src.u16At(62)
         } else {
-            entryPoint = cursor.u32At(24)
-            shOff = cursor.u32At(32)
-            phNum = cursor.u16At(44)
-            shEntSize = cursor.u16At(46)
-            shNum = cursor.u16At(48)
-            shStrNdx = cursor.u16At(50)
+            entryPoint = src.u32At(24)
+            shOff = src.u32At(32)
+            phNum = src.u16At(44)
+            shEntSize = src.u16At(46)
+            shNum = src.u16At(48)
+            shStrNdx = src.u16At(50)
         }
 
         val sections = parseSections(
-            bytes = bytes,
-            cursor = cursor,
+            src = src,
             is64 = is64,
             shOff = shOff,
             shEntSize = shEntSize,
@@ -64,8 +186,7 @@ object ElfParser {
         )
 
         val symbols = parseDynamicSymbols(
-            bytes = bytes,
-            cursor = cursor,
+            src = src,
             is64 = is64,
             shOff = shOff,
             shEntSize = shEntSize,
@@ -83,7 +204,7 @@ object ElfParser {
             entryPath = entryPath,
             fileName = fileName,
             abi = abi,
-            fileSize = bytes.size.toLong(),
+            fileSize = src.size,
             elfClass = elfClassLabel,
             endianness = endianLabel,
             machineName = machineName,
@@ -111,8 +232,7 @@ object ElfParser {
     )
 
     private fun parseSections(
-        bytes: ByteArray,
-        cursor: BinaryCursor,
+        src: ElfSource,
         is64: Boolean,
         shOff: Long,
         shEntSize: Int,
@@ -122,38 +242,45 @@ object ElfParser {
         if (shOff <= 0 || shNum <= 0 || shEntSize <= 0 || shNum > 512) return emptyList()
         val rawSections = ArrayList<RawSection>(shNum)
         for (i in 0 until shNum) {
-            val base = (shOff + i.toLong() * shEntSize).toInt()
-            if (base < 0 || base + shEntSize > bytes.size) break
+            val base = shOff + i.toLong() * shEntSize
+            if (base < 0 || base + shEntSize > src.size) break
             val sec = if (is64) {
                 RawSection(
-                    nameIdx = cursor.i32At(base),
-                    type = cursor.i32At(base + 4),
-                    flags = cursor.u64At(base + 8),
-                    addr = cursor.u64At(base + 16),
-                    offset = cursor.u64At(base + 24),
-                    size = cursor.u64At(base + 32),
-                    link = cursor.i32At(base + 40),
-                    entSize = cursor.u64At(base + 56)
+                    nameIdx = src.i32At(base),
+                    type = src.i32At(base + 4),
+                    flags = src.u64At(base + 8),
+                    addr = src.u64At(base + 16),
+                    offset = src.u64At(base + 24),
+                    size = src.u64At(base + 32),
+                    link = src.i32At(base + 40),
+                    entSize = src.u64At(base + 56)
                 )
             } else {
                 RawSection(
-                    nameIdx = cursor.i32At(base),
-                    type = cursor.i32At(base + 4),
-                    flags = cursor.u32At(base + 8),
-                    addr = cursor.u32At(base + 12),
-                    offset = cursor.u32At(base + 16),
-                    size = cursor.u32At(base + 20),
-                    link = cursor.i32At(base + 24),
-                    entSize = cursor.u32At(base + 36)
+                    nameIdx = src.i32At(base),
+                    type = src.i32At(base + 4),
+                    flags = src.u32At(base + 8),
+                    addr = src.u32At(base + 12),
+                    offset = src.u32At(base + 16),
+                    size = src.u32At(base + 20),
+                    link = src.i32At(base + 24),
+                    entSize = src.u32At(base + 36)
                 )
             }
             rawSections.add(sec)
         }
 
-        val shStrTabOffset = rawSections.getOrNull(shStrNdx)?.offset?.toInt() ?: -1
+        val shStrSec = rawSections.getOrNull(shStrNdx)
+        val shStrTabOffset = shStrSec?.offset ?: -1L
+        val cachedStrTab = if (shStrSec != null && shStrSec.size in 1L..(2L * 1024L * 1024L)) {
+            val bytes = src.readBytes(shStrSec.offset, shStrSec.size.toInt())
+            BinaryCursor(bytes)
+        } else {
+            null
+        }
         return rawSections.mapIndexed { idx, raw ->
             val name = if (shStrTabOffset >= 0 && raw.nameIdx >= 0) {
-                cursor.readCStringAt(shStrTabOffset + raw.nameIdx)
+                cachedStrTab?.readCStringAt(raw.nameIdx) ?: src.readCStringAt(shStrTabOffset + raw.nameIdx)
             } else {
                 ""
             }.ifEmpty { if (idx == 0) "<NULL>" else ".sec_$idx" }
@@ -171,8 +298,7 @@ object ElfParser {
     }
 
     private fun parseDynamicSymbols(
-        bytes: ByteArray,
-        cursor: BinaryCursor,
+        src: ElfSource,
         is64: Boolean,
         shOff: Long,
         shEntSize: Int,
@@ -182,8 +308,8 @@ object ElfParser {
         val dynSymSecIdx = sections.indexOfFirst { it.name == ".dynsym" || it.typeName == "DYNSYM" }
         if (dynSymSecIdx < 0) return emptyList()
 
-        val base = (shOff + dynSymSecIdx.toLong() * shEntSize).toInt()
-        if (base < 0 || base + shEntSize > bytes.size) return emptyList()
+        val base = shOff + dynSymSecIdx.toLong() * shEntSize
+        if (base < 0 || base + shEntSize > src.size) return emptyList()
 
         val symOffset: Long
         val symSize: Long
@@ -191,46 +317,52 @@ object ElfParser {
         val symEntSize: Long
 
         if (is64) {
-            symOffset = cursor.u64At(base + 24)
-            symSize = cursor.u64At(base + 32)
-            linkIdx = cursor.i32At(base + 40)
-            symEntSize = cursor.u64At(base + 56).let { if (it > 0) it else 24L }
+            symOffset = src.u64At(base + 24)
+            symSize = src.u64At(base + 32)
+            linkIdx = src.i32At(base + 40)
+            symEntSize = src.u64At(base + 56).let { if (it > 0) it else 24L }
         } else {
-            symOffset = cursor.u32At(base + 16)
-            symSize = cursor.u32At(base + 20)
-            linkIdx = cursor.i32At(base + 24)
-            symEntSize = cursor.u32At(base + 36).let { if (it > 0) it else 16L }
+            symOffset = src.u32At(base + 16)
+            symSize = src.u32At(base + 20)
+            linkIdx = src.i32At(base + 24)
+            symEntSize = src.u32At(base + 36).let { if (it > 0) it else 16L }
         }
 
         if (linkIdx < 0 || linkIdx >= shNum) return emptyList()
-        val strSecBase = (shOff + linkIdx.toLong() * shEntSize).toInt()
-        if (strSecBase < 0 || strSecBase + shEntSize > bytes.size) return emptyList()
-        val dynStrOffset = if (is64) cursor.u64At(strSecBase + 24).toInt() else cursor.u32At(strSecBase + 16).toInt()
+        val strSecBase = shOff + linkIdx.toLong() * shEntSize
+        if (strSecBase < 0 || strSecBase + shEntSize > src.size) return emptyList()
+        val dynStrOffset = if (is64) src.u64At(strSecBase + 24) else src.u32At(strSecBase + 16)
+        val dynStrSize = if (is64) src.u64At(strSecBase + 32) else src.u32At(strSecBase + 20)
+        val cachedDynStr = if (dynStrOffset >= 0 && dynStrSize in 1L..(4L * 1024L * 1024L)) {
+            BinaryCursor(src.readBytes(dynStrOffset, dynStrSize.toInt()))
+        } else {
+            null
+        }
 
         val count = (symSize / symEntSize).toInt().coerceIn(0, 4000)
         val result = ArrayList<ElfSymbolInfo>()
 
         for (i in 0 until count) {
-            val pos = (symOffset + i * symEntSize).toInt()
-            if (pos < 0 || pos + symEntSize > bytes.size) break
+            val pos = symOffset + i * symEntSize
+            if (pos < 0 || pos + symEntSize > src.size) break
             val stName: Int
             val stInfo: Int
             val stShndx: Int
             val stValue: Long
             if (is64) {
-                stName = cursor.i32At(pos)
-                stInfo = bytes[pos + 4].toInt() and 0xFF
-                stShndx = cursor.u16At(pos + 6)
-                stValue = cursor.u64At(pos + 8)
+                stName = src.i32At(pos)
+                stInfo = src.u8At(pos + 4)
+                stShndx = src.u16At(pos + 6)
+                stValue = src.u64At(pos + 8)
             } else {
-                stName = cursor.i32At(pos)
-                stValue = cursor.u32At(pos + 4)
-                stInfo = bytes[pos + 12].toInt() and 0xFF
-                stShndx = cursor.u16At(pos + 14)
+                stName = src.i32At(pos)
+                stValue = src.u32At(pos + 4)
+                stInfo = src.u8At(pos + 12)
+                stShndx = src.u16At(pos + 14)
             }
 
             if (stName <= 0) continue
-            val name = cursor.readCStringAt(dynStrOffset + stName)
+            val name = cachedDynStr?.readCStringAt(stName) ?: src.readCStringAt(dynStrOffset + stName)
             if (name.isEmpty()) continue
 
             val bind = (stInfo shr 4) and 0xF

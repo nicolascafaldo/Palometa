@@ -27,7 +27,52 @@ class ParsedDexHandle(
 
 object DexParser {
 
-    fun parse(entryName: String, bytes: ByteArray): ParsedDexHandle? {
+    private data class MethodSignature(
+        val classDesc: String,
+        val name: String,
+        val proto: String,
+        val rawProto: String
+    )
+
+    fun parse(entryName: String, bytes: ByteArray): ParsedDexHandle? =
+        parseInternal(
+            entryName = entryName,
+            bytes = bytes,
+            maxClasses = 2500,
+            maxSampleStrings = 4000,
+            includeDetails = true
+        )
+
+    fun parseSummary(
+        entryName: String,
+        bytes: ByteArray,
+        maxClasses: Int = 2000,
+        maxSampleStrings: Int = 2000
+    ): DexSummary? =
+        parseInternal(
+            entryName = entryName,
+            bytes = bytes,
+            maxClasses = maxClasses,
+            maxSampleStrings = maxSampleStrings,
+            includeDetails = true
+        )?.summary
+
+    fun parseHandleForDisassembly(entryName: String, bytes: ByteArray): ParsedDexHandle? =
+        parseInternal(
+            entryName = entryName,
+            bytes = bytes,
+            maxClasses = 0,
+            maxSampleStrings = 0,
+            includeDetails = false
+        )
+
+    private fun parseInternal(
+        entryName: String,
+        bytes: ByteArray,
+        maxClasses: Int,
+        maxSampleStrings: Int,
+        includeDetails: Boolean
+    ): ParsedDexHandle? {
         if (bytes.size < 112) return null
         if (bytes[0] != 'd'.code.toByte() ||
             bytes[1] != 'e'.code.toByte() ||
@@ -63,16 +108,21 @@ object DexParser {
             stringDataOffsets[i] = cursor.i32At(pos)
         }
 
-        val stringCache = HashMap<Int, String>(minOf(stringIdsSize, 8192))
+        fun readStringUncached(idx: Int): String {
+            if (idx < 0 || idx >= stringDataOffsets.size) return "<str#$idx>"
+            val off = stringDataOffsets[idx]
+            if (off <= 0 || off >= bytes.size) return ""
+            return BinaryCursor(bytes, position = off).readMutf8String()
+        }
+
+        val maxCachedStrings = 4096
+        val stringCache = object : LinkedHashMap<Int, String>(minOf(stringIdsSize, 1024), 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, String>?): Boolean =
+                size > maxCachedStrings
+        }
         fun getString(idx: Int): String {
             if (idx < 0 || idx >= stringDataOffsets.size) return "<str#$idx>"
-            return stringCache.getOrPut(idx) {
-                val off = stringDataOffsets[idx]
-                if (off <= 0 || off >= bytes.size) "" else {
-                    val c = BinaryCursor(bytes, position = off)
-                    c.readMutf8String()
-                }
-            }
+            return stringCache.getOrPut(idx) { readStringUncached(idx) }
         }
 
         fun getType(typeIdx: Int): String {
@@ -83,53 +133,51 @@ object DexParser {
             return getString(strIdx)
         }
 
-        fun getRawProto(protoIdx: Int): String {
-            if (protoIdx < 0 || protoIdx >= protoIdsSize) return "()V"
-            val pos = protoIdsOff + protoIdx * 12
-            if (pos + 12 > bytes.size) return "()V"
-            val returnTypeIdx = cursor.i32At(pos + 4)
-            val paramsOff = cursor.i32At(pos + 8)
-            val params = if (paramsOff > 0 && paramsOff + 4 <= bytes.size) {
-                val size = cursor.i32At(paramsOff).coerceIn(0, 64)
-                buildString {
-                    append('(')
-                    for (p in 0 until size) {
-                        val tPos = paramsOff + 4 + p * 2
-                        if (tPos + 2 > bytes.size) break
-                        val tIdx = cursor.u16At(tPos)
-                        append(getType(tIdx))
-                    }
-                    append(')')
-                }
-            } else {
-                "()"
-            }
-            return "$params${getType(returnTypeIdx)}"
+        val maxCachedProtos = 1024
+        val protoCache = object : LinkedHashMap<Int, Pair<String, String>>(minOf(protoIdsSize, 256), 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Pair<String, String>>?): Boolean =
+                size > maxCachedProtos
         }
 
-        fun getProto(protoIdx: Int): String {
-            if (protoIdx < 0 || protoIdx >= protoIdsSize) return "()"
-            val pos = protoIdsOff + protoIdx * 12
-            if (pos + 12 > bytes.size) return "()"
-            val returnTypeIdx = cursor.i32At(pos + 4)
-            val paramsOff = cursor.i32At(pos + 8)
-            val params = if (paramsOff > 0 && paramsOff + 4 <= bytes.size) {
-                val size = cursor.i32At(paramsOff).coerceIn(0, 64)
-                buildString {
-                    append('(')
+        fun getProtoPair(protoIdx: Int): Pair<String, String> {
+            if (protoIdx < 0 || protoIdx >= protoIdsSize) return "() -> void" to "()V"
+            return protoCache.getOrPut(protoIdx) {
+                val pos = protoIdsOff + protoIdx * 12
+                if (pos + 12 > bytes.size) return@getOrPut "() -> void" to "()V"
+                val returnTypeIdx = cursor.i32At(pos + 4)
+                val paramsOff = cursor.i32At(pos + 8)
+                val retRaw = getType(returnTypeIdx)
+                if (paramsOff > 0 && paramsOff + 4 <= bytes.size) {
+                    val size = cursor.i32At(paramsOff).coerceIn(0, 64)
+                    if (size == 0) {
+                        return@getOrPut if (retRaw == "V") {
+                            "() -> void" to "()V"
+                        } else {
+                            "() -> ${shortenDescriptor(retRaw)}" to "()$retRaw"
+                        }
+                    }
+                    val displaySb = StringBuilder(size * 10 + 16).append('(')
+                    val rawSb = StringBuilder(size * 12 + 8).append('(')
                     for (p in 0 until size) {
                         val tPos = paramsOff + 4 + p * 2
                         if (tPos + 2 > bytes.size) break
                         val tIdx = cursor.u16At(tPos)
-                        append(shortenDescriptor(getType(tIdx)))
-                        if (p < size - 1) append(", ")
+                        val tDesc = getType(tIdx)
+                        rawSb.append(tDesc)
+                        displaySb.append(shortenDescriptor(tDesc))
+                        if (p < size - 1) displaySb.append(", ")
                     }
-                    append(')')
+                    rawSb.append(')').append(retRaw)
+                    displaySb.append(") -> ").append(shortenDescriptor(retRaw))
+                    displaySb.toString() to rawSb.toString()
+                } else {
+                    if (retRaw == "V") {
+                        "() -> void" to "()V"
+                    } else {
+                        "() -> ${shortenDescriptor(retRaw)}" to "()$retRaw"
+                    }
                 }
-            } else {
-                "()"
             }
-            return "$params -> ${shortenDescriptor(getType(returnTypeIdx))}"
         }
 
         fun getFieldParts(fieldIdx: Int): Triple<String, String, String> {
@@ -142,18 +190,23 @@ object DexParser {
             return Triple(getType(classIdx), getString(nameIdx), getType(typeIdx))
         }
 
-        fun getMethodSignature(methodIdx: Int): List<String> {
-            if (methodIdx < 0 || methodIdx >= methodIdsSize) return listOf("Lunknown;", "<method>", "()", "()V")
+        fun getMethodSignature(methodIdx: Int): MethodSignature {
+            if (methodIdx < 0 || methodIdx >= methodIdsSize) {
+                return MethodSignature("Lunknown;", "<method>", "() -> void", "()V")
+            }
             val pos = methodIdsOff + methodIdx * 8
-            if (pos + 8 > bytes.size) return listOf("Lunknown;", "<method>", "()", "()V")
+            if (pos + 8 > bytes.size) {
+                return MethodSignature("Lunknown;", "<method>", "() -> void", "()V")
+            }
             val classIdx = cursor.u16At(pos)
             val protoIdx = cursor.u16At(pos + 2)
             val nameIdx = cursor.i32At(pos + 4)
-            return listOf(
-                getType(classIdx),
-                getString(nameIdx),
-                getProto(protoIdx),
-                getRawProto(protoIdx)
+            val (displayProto, rawProto) = getProtoPair(protoIdx)
+            return MethodSignature(
+                classDesc = getType(classIdx),
+                name = getString(nameIdx),
+                proto = displayProto,
+                rawProto = rawProto
             )
         }
 
@@ -166,7 +219,7 @@ object DexParser {
             }
             override fun resolveMethod(index: Int): String {
                 val sig = getMethodSignature(index)
-                return "${shortenDescriptor(sig[0])}.${sig[1]}${sig[2]}"
+                return "${shortenDescriptor(sig.classDesc)}.${sig.name}${sig.proto}"
             }
             override fun resolveSmaliType(index: Int): String = getType(index)
             override fun resolveSmaliField(index: Int): String {
@@ -175,141 +228,172 @@ object DexParser {
             }
             override fun resolveSmaliMethod(index: Int): String {
                 val sig = getMethodSignature(index)
-                return "${sig[0]}->${sig[1]}${sig[3]}"
+                return "${sig.classDesc}->${sig.name}${sig.rawProto}"
             }
         }
 
-        val classes = ArrayList<DexClassInfo>(minOf(classDefsSize, 4000))
-        val maxClassesToParse = minOf(classDefsSize, 4000)
-        for (i in 0 until maxClassesToParse) {
-            val pos = classDefsOff + i * 32
-            if (pos + 32 > bytes.size) break
-            val classIdx = cursor.i32At(pos)
-            val accessFlags = cursor.i32At(pos + 4)
-            val superclassIdx = cursor.i32At(pos + 8)
-            val sourceFileIdx = cursor.i32At(pos + 16)
-            val classDataOff = cursor.i32At(pos + 24)
+        val maxClassesToParse = if (includeDetails) minOf(classDefsSize, maxClasses.coerceAtLeast(0)) else 0
+        val classes = if (maxClassesToParse == 0) {
+            emptyList()
+        } else {
+            ArrayList<DexClassInfo>(minOf(maxClassesToParse, 512)).apply {
+                for (i in 0 until maxClassesToParse) {
+                    val pos = classDefsOff + i * 32
+                    if (pos + 32 > bytes.size) break
+                    val classIdx = cursor.i32At(pos)
+                    val accessFlags = cursor.i32At(pos + 4)
+                    val superclassIdx = cursor.i32At(pos + 8)
+                    val sourceFileIdx = cursor.i32At(pos + 16)
+                    val classDataOff = cursor.i32At(pos + 24)
 
-            val descriptor = getType(classIdx)
-            val displayName = descriptorToJavaName(descriptor)
-            val pkg = displayName.substringBeforeLast('.', "<default>")
-            val superDesc = if (superclassIdx >= 0) getType(superclassIdx) else "Ljava/lang/Object;"
-            val superName = if (superclassIdx >= 0) descriptorToJavaName(superDesc) else "None"
-            val sourceFile = if (sourceFileIdx >= 0) getString(sourceFileIdx) else null
+                    val descriptor = getType(classIdx)
+                    val displayName = descriptorToJavaName(descriptor)
+                    val pkg = displayName.substringBeforeLast('.', "<default>")
+                    val superDesc = if (superclassIdx >= 0) getType(superclassIdx) else "Ljava/lang/Object;"
+                    val superName = if (superclassIdx >= 0) descriptorToJavaName(superDesc) else "None"
+                    val sourceFile = if (sourceFileIdx >= 0) getString(sourceFileIdx) else null
 
-            var staticFieldsCount = 0
-            var instanceFieldsCount = 0
-            val fields = mutableListOf<DexFieldInfo>()
-            val directMethods = mutableListOf<DexMethodInfo>()
-            val virtualMethods = mutableListOf<DexMethodInfo>()
+                    var staticFieldsCount = 0
+                    var instanceFieldsCount = 0
+                    var fields: List<DexFieldInfo> = emptyList()
+                    var directMethods: List<DexMethodInfo> = emptyList()
+                    var virtualMethods: List<DexMethodInfo> = emptyList()
 
-            if (classDataOff > 0 && classDataOff < bytes.size) {
-                val cd = BinaryCursor(bytes, position = classDataOff)
-                staticFieldsCount = cd.readUleb128().coerceIn(0, 10_000)
-                instanceFieldsCount = cd.readUleb128().coerceIn(0, 10_000)
-                val directMethodsSize = cd.readUleb128().coerceIn(0, 5_000)
-                val virtualMethodsSize = cd.readUleb128().coerceIn(0, 5_000)
+                    if (classDataOff > 0 && classDataOff < bytes.size) {
+                        val cd = BinaryCursor(bytes, position = classDataOff)
+                        staticFieldsCount = cd.readUleb128().coerceIn(0, 10_000)
+                        instanceFieldsCount = cd.readUleb128().coerceIn(0, 10_000)
+                        val directMethodsSize = cd.readUleb128().coerceIn(0, 5_000)
+                        val virtualMethodsSize = cd.readUleb128().coerceIn(0, 5_000)
 
-                var fieldIdxAcc = 0
-                repeat(staticFieldsCount) {
-                    fieldIdxAcc += cd.readUleb128()
-                    val fFlags = cd.readUleb128()
-                    val (_, fName, fType) = getFieldParts(fieldIdxAcc)
-                    fields.add(
-                        DexFieldInfo(
-                            name = fName,
-                            typeDescriptor = fType,
-                            accessFlags = formatAccessFlags(fFlags, isMethod = false),
-                            isStatic = true
-                        )
-                    )
-                }
+                        val totalFields = staticFieldsCount + instanceFieldsCount
+                        if (totalFields > 0) {
+                            val fieldList = ArrayList<DexFieldInfo>(minOf(totalFields, 64))
+                            var fieldIdxAcc = 0
+                            repeat(staticFieldsCount) {
+                                fieldIdxAcc += cd.readUleb128()
+                                val fFlags = cd.readUleb128()
+                                val (_, fName, fType) = getFieldParts(fieldIdxAcc)
+                                fieldList.add(
+                                    DexFieldInfo(
+                                        name = fName,
+                                        typeDescriptor = fType,
+                                        accessFlags = formatAccessFlags(fFlags, isMethod = false),
+                                        isStatic = true
+                                    )
+                                )
+                            }
 
-                fieldIdxAcc = 0
-                repeat(instanceFieldsCount) {
-                    fieldIdxAcc += cd.readUleb128()
-                    val fFlags = cd.readUleb128()
-                    val (_, fName, fType) = getFieldParts(fieldIdxAcc)
-                    fields.add(
-                        DexFieldInfo(
-                            name = fName,
-                            typeDescriptor = fType,
-                            accessFlags = formatAccessFlags(fFlags, isMethod = false),
-                            isStatic = false
-                        )
-                    )
-                }
+                            fieldIdxAcc = 0
+                            repeat(instanceFieldsCount) {
+                                fieldIdxAcc += cd.readUleb128()
+                                val fFlags = cd.readUleb128()
+                                val (_, fName, fType) = getFieldParts(fieldIdxAcc)
+                                fieldList.add(
+                                    DexFieldInfo(
+                                        name = fName,
+                                        typeDescriptor = fType,
+                                        accessFlags = formatAccessFlags(fFlags, isMethod = false),
+                                        isStatic = false
+                                    )
+                                )
+                            }
+                            fields = fieldList
+                        }
 
-                var methodIdxAcc = 0
-                repeat(directMethodsSize) {
-                    methodIdxAcc += cd.readUleb128()
-                    val mFlags = cd.readUleb128()
-                    val codeOff = cd.readUleb128()
-                    directMethods.add(
-                        buildMethodInfo(
-                            methodIdx = methodIdxAcc,
-                            flags = mFlags,
-                            codeOff = codeOff,
-                            isDirect = true,
-                            bytes = bytes,
-                            cursor = cursor,
-                            getMethodSignature = ::getMethodSignature
-                        )
-                    )
-                }
+                        if (directMethodsSize > 0) {
+                            val dirList = ArrayList<DexMethodInfo>(minOf(directMethodsSize, 64))
+                            var methodIdxAcc = 0
+                            repeat(directMethodsSize) {
+                                methodIdxAcc += cd.readUleb128()
+                                val mFlags = cd.readUleb128()
+                                val codeOff = cd.readUleb128()
+                                dirList.add(
+                                    buildMethodInfo(
+                                        methodIdx = methodIdxAcc,
+                                        flags = mFlags,
+                                        codeOff = codeOff,
+                                        isDirect = true,
+                                        bytes = bytes,
+                                        cursor = cursor,
+                                        getMethodSignature = ::getMethodSignature
+                                    )
+                                )
+                            }
+                            directMethods = dirList
+                        }
 
-                methodIdxAcc = 0
-                repeat(virtualMethodsSize) {
-                    methodIdxAcc += cd.readUleb128()
-                    val mFlags = cd.readUleb128()
-                    val codeOff = cd.readUleb128()
-                    virtualMethods.add(
-                        buildMethodInfo(
-                            methodIdx = methodIdxAcc,
-                            flags = mFlags,
-                            codeOff = codeOff,
-                            isDirect = false,
-                            bytes = bytes,
-                            cursor = cursor,
-                            getMethodSignature = ::getMethodSignature
+                        if (virtualMethodsSize > 0) {
+                            val virtList = ArrayList<DexMethodInfo>(minOf(virtualMethodsSize, 64))
+                            var methodIdxAcc = 0
+                            repeat(virtualMethodsSize) {
+                                methodIdxAcc += cd.readUleb128()
+                                val mFlags = cd.readUleb128()
+                                val codeOff = cd.readUleb128()
+                                virtList.add(
+                                    buildMethodInfo(
+                                        methodIdx = methodIdxAcc,
+                                        flags = mFlags,
+                                        codeOff = codeOff,
+                                        isDirect = false,
+                                        bytes = bytes,
+                                        cursor = cursor,
+                                        getMethodSignature = ::getMethodSignature
+                                    )
+                                )
+                            }
+                            virtualMethods = virtList
+                        }
+                    }
+
+                    add(
+                        DexClassInfo(
+                            index = i,
+                            descriptor = descriptor,
+                            displayName = displayName,
+                            packageName = pkg,
+                            superClass = superName,
+                            superDescriptor = superDesc,
+                            accessFlags = formatAccessFlags(accessFlags, isMethod = false),
+                            sourceFile = sourceFile,
+                            staticFieldsCount = staticFieldsCount,
+                            instanceFieldsCount = instanceFieldsCount,
+                            fields = fields,
+                            directMethods = directMethods,
+                            virtualMethods = virtualMethods
                         )
                     )
                 }
             }
-
-            classes.add(
-                DexClassInfo(
-                    index = i,
-                    descriptor = descriptor,
-                    displayName = displayName,
-                    packageName = pkg,
-                    superClass = superName,
-                    superDescriptor = superDesc,
-                    accessFlags = formatAccessFlags(accessFlags, isMethod = false),
-                    sourceFile = sourceFile,
-                    staticFieldsCount = staticFieldsCount,
-                    instanceFieldsCount = instanceFieldsCount,
-                    fields = fields,
-                    directMethods = directMethods,
-                    virtualMethods = virtualMethods
-                )
-            )
         }
 
-        val notable = mutableListOf<NotableString>()
-        val sampleStrings = mutableListOf<String>()
-        val scanLimit = minOf(stringIdsSize, 40_000)
-        for (i in 0 until scanLimit) {
-            val s = getString(i)
-            if (s.length in 3..512 && s.all { ch -> ch == '\t' || ch == '\n' || !ch.isISOControl() }) {
-                sampleStrings.add(s)
-            }
-            if (notable.size < 300) {
-                val category = classifyNotableString(s)
-                if (category != null) {
-                    notable.add(NotableString(index = i, category = category, value = s))
+        val notable: List<NotableString>
+        val sampleStrings: List<String>
+        if (!includeDetails) {
+            notable = emptyList()
+            sampleStrings = emptyList()
+        } else {
+            val notableBuf = ArrayList<NotableString>(64)
+            val sampleBuf = ArrayList<String>(minOf(maxSampleStrings.coerceAtLeast(0), 1024))
+            val scanLimit = minOf(stringIdsSize, 40_000)
+            for (i in 0 until scanLimit) {
+                if (notableBuf.size >= 300 && sampleBuf.size >= maxSampleStrings) break
+                val s = readStringUncached(i)
+                if (sampleBuf.size < maxSampleStrings &&
+                    s.length in 4..400 &&
+                    s.all { ch -> ch == '\t' || ch == '\n' || !ch.isISOControl() }
+                ) {
+                    sampleBuf.add(s)
+                }
+                if (notableBuf.size < 300) {
+                    val category = classifyNotableString(s)
+                    if (category != null) {
+                        notableBuf.add(NotableString(index = i, category = category, value = s))
+                    }
                 }
             }
+            notable = notableBuf
+            sampleStrings = sampleBuf
         }
 
         val summary = DexSummary(
@@ -339,7 +423,7 @@ object DexParser {
         isDirect: Boolean,
         bytes: ByteArray,
         cursor: BinaryCursor,
-        getMethodSignature: (Int) -> List<String>
+        getMethodSignature: (Int) -> MethodSignature
     ): DexMethodInfo {
         val sig = getMethodSignature(methodIdx)
         var regs = 0
@@ -354,9 +438,9 @@ object DexParser {
         }
         return DexMethodInfo(
             methodIndex = methodIdx,
-            name = sig[1],
-            prototype = sig[2],
-            rawPrototype = sig[3],
+            name = sig.name,
+            prototype = sig.proto,
+            rawPrototype = sig.rawProto,
             accessFlags = formatAccessFlags(flags, isMethod = true),
             isDirect = isDirect,
             codeOffset = codeOff,

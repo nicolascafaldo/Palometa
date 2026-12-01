@@ -8,6 +8,7 @@ import com.example.model.ApkEntryInfo
 import com.example.model.DalvikInstruction
 import com.example.model.DexClassInfo
 import com.example.model.DexMethodInfo
+import com.example.model.DexSummary
 import com.example.model.ElfAnalysis
 import com.example.model.EntryCategory
 import com.example.model.HexDumpLine
@@ -20,14 +21,48 @@ import java.util.zip.ZipFile
 
 class LoadedApkSession(
     val analysis: ApkAnalysis,
-    private val dexHandles: Map<String, ParsedDexHandle>
+    private val seedHandles: Map<String, ParsedDexHandle> = emptyMap()
 ) {
+    private val handleLock = Any()
+    @Volatile
+    private var cachedEntryName: String? = null
+    @Volatile
+    private var cachedHandle: ParsedDexHandle? = null
+
+    private fun getOrLoadDexHandle(dexEntryName: String): ParsedDexHandle? {
+        seedHandles[dexEntryName]?.let { return it }
+        synchronized(handleLock) {
+            if (cachedEntryName == dexEntryName && cachedHandle != null) {
+                return cachedHandle
+            }
+            // Drop any previously cached DEX buffer before allocating the next one.
+            cachedEntryName = null
+            cachedHandle = null
+            val file = File(analysis.cachedApkPath)
+            if (!file.exists()) return null
+            val loaded = ZipFile(file).use { zip ->
+                val entry = zip.getEntry(dexEntryName) ?: return null
+                zip.getInputStream(entry).use { input ->
+                    val bytes = BinaryFormatters.readStreamBounded(
+                        input = input,
+                        maxBytes = 48 * 1024 * 1024,
+                        expectedSize = entry.size
+                    )
+                    DexParser.parseHandleForDisassembly(dexEntryName, bytes)
+                }
+            }
+            cachedEntryName = dexEntryName
+            cachedHandle = loaded
+            return loaded
+        }
+    }
+
     fun disassembleMethod(dexEntryName: String, method: DexMethodInfo): List<DalvikInstruction> {
-        return dexHandles[dexEntryName]?.disassemble(method) ?: emptyList()
+        return getOrLoadDexHandle(dexEntryName)?.disassemble(method) ?: emptyList()
     }
 
     fun generateClassSmali(dexEntryName: String, cls: DexClassInfo): String {
-        return SmaliGenerator.generateClassSmali(cls, dexHandles[dexEntryName])
+        return SmaliGenerator.generateClassSmali(cls, getOrLoadDexHandle(dexEntryName))
     }
 
     fun readEntryHexDump(entryPath: String, maxBytes: Int = 8192): List<HexDumpLine> {
@@ -36,7 +71,11 @@ class LoadedApkSession(
         return ZipFile(file).use { zip ->
             val entry = zip.getEntry(entryPath) ?: return emptyList()
             zip.getInputStream(entry).use { input ->
-                val bytes = BinaryFormatters.readStreamBounded(input, maxBytes)
+                val bytes = BinaryFormatters.readStreamBounded(
+                    input = input,
+                    maxBytes = maxBytes,
+                    expectedSize = entry.size
+                )
                 BinaryFormatters.buildHexDump(bytes, maxBytes)
             }
         }
@@ -44,6 +83,8 @@ class LoadedApkSession(
 }
 
 object ApkArchiveParser {
+
+    private val dexEntryRegex = Regex("^classes\\d*\\.dex$")
 
     fun parseFromUri(context: Context, uri: Uri): LoadedApkSession {
         val workspaceDir = File(context.cacheDir, "workspace").apply { mkdirs() }
@@ -98,10 +139,12 @@ object ApkArchiveParser {
 
         val entries = mutableListOf<ApkEntryInfo>()
         var manifestAnalysis: ManifestAnalysis? = null
-        val dexHandles = linkedMapOf<String, ParsedDexHandle>()
+        val dexSummaries = mutableListOf<DexSummary>()
         val elfAnalyses = mutableListOf<ElfAnalysis>()
-        val nativeStringBuffers = mutableListOf<Pair<String, ByteArray>>()
-        val assetTextBuffers = mutableListOf<Pair<String, ByteArray>>()
+        val stringCollector = ApkStringScanner.Collector(maxTotalStrings = 8000)
+        var remainingClassBudget = 6000
+        var scannedNativeCount = 0
+        var scannedAssetCount = 0
         var hasV1Signature = false
 
         ZipFile(apkFile).use { zip ->
@@ -132,35 +175,88 @@ object ApkArchiveParser {
                 when {
                     path == "AndroidManifest.xml" -> {
                         zip.getInputStream(entry).use { input ->
-                            val bytes = BinaryFormatters.readStreamBounded(input, 8 * 1024 * 1024)
-                            manifestAnalysis = AxmlDecoder.decode(bytes)
+                            val bytes = BinaryFormatters.readStreamBounded(
+                                input = input,
+                                maxBytes = 8 * 1024 * 1024,
+                                expectedSize = entry.size
+                            )
+                            manifestAnalysis = AxmlDecoder.decode(bytes).also { decoded ->
+                                stringCollector.scanManifest(decoded)
+                            }
                         }
                     }
-                    path.matches(Regex("^classes\\d*\\.dex$")) -> {
+                    dexEntryRegex.matches(path) -> {
                         zip.getInputStream(entry).use { input ->
-                            val bytes = BinaryFormatters.readStreamBounded(input, 32 * 1024 * 1024)
-                            DexParser.parse(path, bytes)?.let { handle ->
-                                dexHandles[path] = handle
+                            val bytes = BinaryFormatters.readStreamBounded(
+                                input = input,
+                                maxBytes = 48 * 1024 * 1024,
+                                expectedSize = entry.size
+                            )
+                            val perDexClassCap = minOf(2000, remainingClassBudget)
+                            val sampleBudget = minOf(2000, stringCollector.remainingDexSampleBudget())
+                            DexParser.parseSummary(
+                                entryName = path,
+                                bytes = bytes,
+                                maxClasses = perDexClassCap,
+                                maxSampleStrings = sampleBudget
+                            )?.let { summary ->
+                                remainingClassBudget = (remainingClassBudget - summary.classes.size).coerceAtLeast(0)
+                                stringCollector.scanDexSummary(summary)
+                                // Release sampleStrings once indexed into the global string collector.
+                                dexSummaries.add(summary.copy(sampleStrings = emptyList()))
                             }
                         }
                     }
                     path.startsWith("lib/") && path.endsWith(".so") -> {
-                        zip.getInputStream(entry).use { input ->
-                            val bytes = BinaryFormatters.readStreamBounded(input, 24 * 1024 * 1024)
-                            ElfParser.parse(path, bytes)?.let { elf ->
-                                elfAnalyses.add(elf)
+                        val size = entry.size
+                        if (size in 1L..(6L * 1024L * 1024L)) {
+                            zip.getInputStream(entry).use { input ->
+                                val bytes = BinaryFormatters.readStreamBounded(
+                                    input = input,
+                                    maxBytes = 6 * 1024 * 1024,
+                                    expectedSize = size
+                                )
+                                ElfParser.parse(path, bytes)?.let { elf ->
+                                    elfAnalyses.add(elf)
+                                }
+                                if (scannedNativeCount < 16 && !stringCollector.isHighSignalFull) {
+                                    stringCollector.scanNativeBinary(path, bytes, minLen = 5, maxPerBinary = 900)
+                                    scannedNativeCount++
+                                }
                             }
-                            if (nativeStringBuffers.size < 16) {
-                                nativeStringBuffers.add(path to bytes)
+                        } else {
+                            val tmpElf = File(apkFile.parentFile, "tmp_entry.so")
+                            try {
+                                zip.getInputStream(entry).use { input ->
+                                    tmpElf.outputStream().use { output ->
+                                        input.copyTo(output, bufferSize = 32 * 1024)
+                                    }
+                                }
+                                ElfParser.parseFile(path, tmpElf)?.let { elf ->
+                                    elfAnalyses.add(elf)
+                                }
+                                if (scannedNativeCount < 16 && !stringCollector.isHighSignalFull) {
+                                    tmpElf.inputStream().use { input ->
+                                        stringCollector.scanNativeStream(path, input, minLen = 5, maxPerBinary = 900)
+                                    }
+                                    scannedNativeCount++
+                                }
+                            } finally {
+                                tmpElf.delete()
                             }
                         }
                     }
                     (path.startsWith("assets/") || path.startsWith("res/raw/")) &&
                         isLikelyTextAsset(path) &&
-                        assetTextBuffers.size < 20 -> {
+                        scannedAssetCount < 20 -> {
                         zip.getInputStream(entry).use { input ->
-                            val bytes = BinaryFormatters.readStreamBounded(input, 256 * 1024)
-                            assetTextBuffers.add(path to bytes)
+                            val bytes = BinaryFormatters.readStreamBounded(
+                                input = input,
+                                maxBytes = 256 * 1024,
+                                expectedSize = entry.size
+                            )
+                            stringCollector.scanAssetText(path, bytes)
+                            scannedAssetCount++
                         }
                     }
                 }
@@ -168,15 +264,8 @@ object ApkArchiveParser {
         }
 
         val signingSchemes = detectSigningSchemes(apkFile, hasV1Signature)
-        val sortedDex = dexHandles.entries.sortedBy { it.key }.associate { it.key to it.value }
-        val dexSummaries = sortedDex.values.map { it.summary }
-
-        val printableStrings = ApkStringScanner.scanAll(
-            dexFiles = dexSummaries,
-            manifest = manifestAnalysis,
-            nativeBuffers = nativeStringBuffers,
-            assetTextBuffers = assetTextBuffers
-        )
+        val sortedDexSummaries = dexSummaries.sortedBy { it.entryName }
+        val printableStrings = stringCollector.buildResults()
 
         val durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
 
@@ -189,13 +278,13 @@ object ApkArchiveParser {
             signingSchemes = signingSchemes,
             entries = entries.sortedBy { it.path },
             manifest = manifestAnalysis,
-            dexFiles = dexSummaries,
+            dexFiles = sortedDexSummaries,
             elfFiles = elfAnalyses.sortedWith(compareBy({ it.abi }, { it.fileName })),
             printableStrings = printableStrings,
             analysisDurationMs = durationMs
         )
 
-        return LoadedApkSession(analysis = analysis, dexHandles = sortedDex)
+        return LoadedApkSession(analysis = analysis)
     }
 
     private fun isLikelyTextAsset(path: String): Boolean {

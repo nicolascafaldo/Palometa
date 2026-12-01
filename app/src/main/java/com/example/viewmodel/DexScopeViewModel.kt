@@ -185,6 +185,7 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
+            currentSession = null
             val label = "${item.packageName}.apk"
             _uiState.update {
                 it.copy(
@@ -193,8 +194,10 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
                     selectedClass = null,
                     classSmaliSource = "",
                     selectedMethod = null,
+                    disassembledMethod = emptyList(),
                     selectedElf = null,
                     hexEntryPath = null,
+                    hexLines = emptyList(),
                     exportStatus = ExportStatus.Idle
                 )
             }
@@ -224,6 +227,7 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
         }
         val path = item.filePath ?: return
         viewModelScope.launch {
+            currentSession = null
             _uiState.update {
                 it.copy(
                     workspace = WorkspaceState.Loading(item.name),
@@ -231,8 +235,10 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
                     selectedClass = null,
                     classSmaliSource = "",
                     selectedMethod = null,
+                    disassembledMethod = emptyList(),
                     selectedElf = null,
                     hexEntryPath = null,
+                    hexLines = emptyList(),
                     exportStatus = ExportStatus.Idle
                 )
             }
@@ -379,6 +385,7 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
             )
         }
         viewModelScope.launch {
+            currentSession = null
             _uiState.update {
                 it.copy(
                     workspace = WorkspaceState.Loading("Selected APK"),
@@ -386,8 +393,10 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
                     selectedClass = null,
                     classSmaliSource = "",
                     selectedMethod = null,
+                    disassembledMethod = emptyList(),
                     selectedElf = null,
                     hexEntryPath = null,
+                    hexLines = emptyList(),
                     exportStatus = ExportStatus.Idle
                 )
             }
@@ -412,6 +421,7 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
 
     fun loadSelfApk() {
         viewModelScope.launch {
+            currentSession = null
             _uiState.update {
                 it.copy(
                     workspace = WorkspaceState.Loading("Palometa-self.apk"),
@@ -419,8 +429,10 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
                     selectedClass = null,
                     classSmaliSource = "",
                     selectedMethod = null,
+                    disassembledMethod = emptyList(),
                     selectedElf = null,
                     hexEntryPath = null,
+                    hexLines = emptyList(),
                     exportStatus = ExportStatus.Idle
                 )
             }
@@ -507,7 +519,7 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
         }
         val session = currentSession
         viewModelScope.launch {
-            val smali = withContext(Dispatchers.Default) {
+            val smali = withContext(Dispatchers.IO) {
                 session?.generateClassSmali(dexEntryName, cls) ?: ""
             }
             _uiState.update {
@@ -524,7 +536,7 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
     fun openMethodDisassembly(dexEntryName: String, method: DexMethodInfo) {
         val session = currentSession ?: return
         viewModelScope.launch {
-            val insns = withContext(Dispatchers.Default) {
+            val insns = withContext(Dispatchers.IO) {
                 session.disassembleMethod(dexEntryName, method)
             }
             _uiState.update {

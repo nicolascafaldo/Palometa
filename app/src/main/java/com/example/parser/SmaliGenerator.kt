@@ -13,7 +13,8 @@ object SmaliGenerator {
 
     fun generateClassSmali(
         cls: DexClassInfo,
-        dexHandle: ParsedDexHandle?
+        dexHandle: ParsedDexHandle?,
+        maxChars: Int = 120_000
     ): String {
         val sb = StringBuilder(2048)
         val access = if (cls.accessFlags.isNotBlank()) "${cls.accessFlags} " else ""
@@ -44,18 +45,31 @@ object SmaliGenerator {
             sb.appendLine()
         }
 
+        var truncated = false
         if (cls.directMethods.isNotEmpty()) {
             sb.appendLine("# direct methods")
-            cls.directMethods.forEach { method ->
+            for (method in cls.directMethods) {
+                if (sb.length >= maxChars) {
+                    truncated = true
+                    break
+                }
                 appendMethodSmali(sb, method, dexHandle)
             }
         }
 
-        if (cls.virtualMethods.isNotEmpty()) {
+        if (!truncated && cls.virtualMethods.isNotEmpty()) {
             sb.appendLine("# virtual methods")
-            cls.virtualMethods.forEach { method ->
+            for (method in cls.virtualMethods) {
+                if (sb.length >= maxChars) {
+                    truncated = true
+                    break
+                }
                 appendMethodSmali(sb, method, dexHandle)
             }
+        }
+
+        if (truncated) {
+            sb.appendLine("# ... remaining methods truncated for display; open individual methods in the Methods tab.")
         }
 
         return sb.toString()
