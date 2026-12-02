@@ -12,7 +12,7 @@
 - |PlayStore/.aab| $1.99 - Helps fund further projects and continued app support for everyone, is NOT a requirement.
 
 
-### 1.1 Non-Negotiable Constraints for Future Agents
+### 1.1 Non-Negotiable
 1. **Zero-Permission Play Compliance**: Never add `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `MANAGE_EXTERNAL_STORAGE`, `QUERY_ALL_PACKAGES`, or `REQUEST_INSTALL_PACKAGES` to `AndroidManifest.xml`.
 2. **Gradle & Signing**: Never modify `signingConfigs` (`release`, `debugConfig`), `debug.keystore*`, or `MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API` in `metadata.json`. Never create `local.properties`.
 3. **Adaptive Navigation & Back Handling**: `PalometaApp.kt` switches between `NavigationBar` (`< 600.dp`) and `NavigationRail` (`>= 600.dp`). All in-screen subviews (`DexClassDetailView`, `DalvikMethodDisassemblyView`, `HexInspectorView`, `StorageExplorerOverlay`) must preserve `BackHandler`.
