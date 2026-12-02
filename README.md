@@ -5,25 +5,14 @@
 
 ---
 
-## 0. Open Disclosure | M.I.T |
+## 1. Open Disclosure | M.I.T |
 
 - |Code/.apk| Free of charge! - if you want to clone and compile the application for use, please do!
 
 - |PlayStore/.aab| $1.99 - Helps fund further projects and continued app support for everyone, is NOT a requirement.
 
 
-## 1. Project Identity & Build Guardrails
-
-| Property | Value | Notes |
-| --- | --- | --- |
-| App Name | `Palometa` | `res/values/strings.xml`, `settings.gradle.kts`, `metadata.json` |
-| `namespace` | `com.example` | Keep unchanged (`R` class & Kotlin source paths) |
-| `applicationId` | `app.palometa.package` | Final Play Store ID — do **not** alter |
-| `versionCode` / `versionName` | `4` / `4.0` | Set in `app/build.gradle.kts` |
-| SDK Levels | `minSdk = 24`, `compileSdk = 36` (`36.1`), `targetSdk = 36` | Compatible set — keep aligned |
-| Unused SDKs | Firebase / Room / Retrofit / OkHttp / Moshi | Kept commented out in `app/build.gradle.kts` to minimize APK size |
-
-### Non-Negotiable Constraints for Future Agents
+### 1.1 Non-Negotiable Constraints for Future Agents
 1. **Zero-Permission Play Compliance**: Never add `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `MANAGE_EXTERNAL_STORAGE`, `QUERY_ALL_PACKAGES`, or `REQUEST_INSTALL_PACKAGES` to `AndroidManifest.xml`.
 2. **Gradle & Signing**: Never modify `signingConfigs` (`release`, `debugConfig`), `debug.keystore*`, or `MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API` in `metadata.json`. Never create `local.properties`.
 3. **Adaptive Navigation & Back Handling**: `PalometaApp.kt` switches between `NavigationBar` (`< 600.dp`) and `NavigationRail` (`>= 600.dp`). All in-screen subviews (`DexClassDetailView`, `DalvikMethodDisassemblyView`, `HexInspectorView`, `StorageExplorerOverlay`) must preserve `BackHandler`.
