@@ -1,4 +1,4 @@
-# Palometa — Agent & Developer Reference
+# Palometa #
 
 > **Palometa** (Spanish for piranha) is a Kotlin + Jetpack Compose Android APK binary inspector, Smali/Dalvik decompiler, printable string scanner, and Ghidra desktop workstation export packager.
 > Licensed under the **MIT License** (`LICENSE`).
