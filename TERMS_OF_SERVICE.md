@@ -77,7 +77,7 @@ You may stop using Palometa at any time by uninstalling it. We may discontinue t
 
 ## 11. Governing law
 
-**Add your governing jurisdiction here**, for example: “These Terms are governed by the laws of [state/country], excluding conflict-of-law rules.”
+These Terms are governed by the laws of The United States of America, excluding conflict-of-law rules.
 
 ## 12. Contact
 
