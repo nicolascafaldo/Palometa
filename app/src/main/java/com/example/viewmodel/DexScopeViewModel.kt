@@ -7,16 +7,19 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.export.WorkstationExporter
 import com.example.model.ApkAnalysis
+import com.example.model.ApkEntryInfo
 import com.example.model.DalvikInstruction
+import com.example.model.DecodedEntryContent
 import com.example.model.DexClassInfo
 import com.example.model.DexMethodInfo
 import com.example.model.DownloadApkItem
 import com.example.model.ElfAnalysis
+import com.example.model.ElfSymbolInfo
 import com.example.model.ExportBundlePreview
 import com.example.model.ExportConfig
 import com.example.model.ExportSuccessInfo
-import com.example.model.HexDumpLine
 import com.example.model.InstalledAppItem
+import com.example.model.NativeFunctionDecompilation
 import com.example.model.RecentApkItem
 import com.example.model.StorageDocumentItem
 import com.example.model.StringFindingCategory
@@ -71,21 +74,29 @@ data class StorageExplorerState(
 
 data class DexScopeUiState(
     val darkTheme: Boolean = false,
+    val tosAccepted: Boolean = false,
     val workspace: WorkspaceState = WorkspaceState.Empty,
     val storageExplorer: StorageExplorerState = StorageExplorerState(),
     val selectedDexIndex: Int = 0,
     val dexSearchQuery: String = "",
     val selectedClass: DexClassInfo? = null,
+    val isLoadingClass: Boolean = false,
+    val classJavaSource: String = "",
     val classSmaliSource: String = "",
     val selectedMethod: DexMethodInfo? = null,
     val disassembledMethod: List<DalvikInstruction> = emptyList(),
     val selectedElf: ElfAnalysis? = null,
+    val elfSymbolQuery: String = "",
+    val selectedNativeSymbol: ElfSymbolInfo? = null,
+    val nativeDecompilation: NativeFunctionDecompilation? = null,
+    val isDecompilingNative: Boolean = false,
     val stringSearchQuery: String = "",
     val leaksOnlyFilter: Boolean = false,
     val stringCategoryFilter: StringFindingCategory? = null,
     val inspectEntrySearch: String = "",
-    val hexEntryPath: String? = null,
-    val hexLines: List<HexDumpLine> = emptyList(),
+    val inspectSplitFilter: String? = null,
+    val decodedEntry: DecodedEntryContent? = null,
+    val isLoadingEntry: Boolean = false,
     val exportConfig: ExportConfig = ExportConfig(projectName = "palometa_workspace"),
     val exportPreview: ExportBundlePreview? = null,
     val exportStatus: ExportStatus = ExportStatus.Idle
@@ -97,6 +108,7 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
 
     private val _uiState = MutableStateFlow(
         DexScopeUiState(
+            tosAccepted = StorageExplorerHelper.hasAcceptedTos(application),
             storageExplorer = StorageExplorerState(
                 mountedTreeUri = StorageExplorerHelper.getMountedTreeUri(application),
                 recentApks = StorageExplorerHelper.getRecentApks(application)
@@ -104,6 +116,11 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
         )
     )
     val uiState: StateFlow<DexScopeUiState> = _uiState.asStateFlow()
+
+    fun acceptTermsOfService() {
+        StorageExplorerHelper.setTosAccepted(getApplication())
+        _uiState.update { it.copy(tosAccepted = true) }
+    }
 
     fun toggleTheme() {
         _uiState.update { it.copy(darkTheme = !it.darkTheme) }
@@ -173,12 +190,36 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun resetInspectionUiState(loadingLabel: String) {
+        _uiState.update {
+            it.copy(
+                workspace = WorkspaceState.Loading(loadingLabel),
+                storageExplorer = it.storageExplorer.copy(isOpen = false),
+                selectedClass = null,
+                isLoadingClass = false,
+                classJavaSource = "",
+                classSmaliSource = "",
+                selectedMethod = null,
+                disassembledMethod = emptyList(),
+                selectedElf = null,
+                elfSymbolQuery = "",
+                selectedNativeSymbol = null,
+                nativeDecompilation = null,
+                isDecompilingNative = false,
+                inspectSplitFilter = null,
+                decodedEntry = null,
+                isLoadingEntry = false,
+                exportStatus = ExportStatus.Idle
+            )
+        }
+    }
+
     fun loadApkFromInstalledApp(item: InstalledAppItem) {
         if (!item.canReadBaseApk || item.baseApkPath.isBlank()) {
             _uiState.update {
                 it.copy(
                     storageExplorer = it.storageExplorer.copy(
-                        browserError = "Android prevents reading ${item.appName}'s base.apk directly from storage."
+                        browserError = "Android prevents reading ${item.appName}'s package APKs directly from storage."
                     )
                 )
             }
@@ -186,31 +227,25 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             currentSession = null
-            val label = "${item.packageName}.apk"
-            _uiState.update {
-                it.copy(
-                    workspace = WorkspaceState.Loading("${item.appName} ($label)"),
-                    storageExplorer = it.storageExplorer.copy(isOpen = false),
-                    selectedClass = null,
-                    classSmaliSource = "",
-                    selectedMethod = null,
-                    disassembledMethod = emptyList(),
-                    selectedElf = null,
-                    hexEntryPath = null,
-                    hexLines = emptyList(),
-                    exportStatus = ExportStatus.Idle
-                )
-            }
+            val splitCount = item.splitApkPaths.size + 1
+            val label = "${item.appName} (${item.packageName} · $splitCount APK${if (splitCount > 1) "s" else ""})"
+            resetInspectionUiState(label)
             try {
                 val session = withContext(Dispatchers.IO) {
-                    ApkArchiveParser.parseFromFilePath(getApplication(), item.baseApkPath, label)
+                    ApkArchiveParser.parseInstalledPackage(
+                        context = getApplication(),
+                        baseApkPath = item.baseApkPath,
+                        splitApkPaths = item.splitApkPaths,
+                        displayName = "${item.packageName} ($splitCount APKs)",
+                        nativeLibraryDir = item.nativeLibraryDir
+                    )
                 }
                 applySession(session)
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(
                         workspace = WorkspaceState.Error(
-                            t.message ?: "Failed to read installed application APK."
+                            t.message ?: "Failed to read installed application package."
                         )
                     )
                 }
@@ -228,20 +263,7 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
         val path = item.filePath ?: return
         viewModelScope.launch {
             currentSession = null
-            _uiState.update {
-                it.copy(
-                    workspace = WorkspaceState.Loading(item.name),
-                    storageExplorer = it.storageExplorer.copy(isOpen = false),
-                    selectedClass = null,
-                    classSmaliSource = "",
-                    selectedMethod = null,
-                    disassembledMethod = emptyList(),
-                    selectedElf = null,
-                    hexEntryPath = null,
-                    hexLines = emptyList(),
-                    exportStatus = ExportStatus.Idle
-                )
-            }
+            resetInspectionUiState(item.name)
             try {
                 val session = withContext(Dispatchers.IO) {
                     ApkArchiveParser.parseFromFilePath(getApplication(), path, item.name)
@@ -386,20 +408,7 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             currentSession = null
-            _uiState.update {
-                it.copy(
-                    workspace = WorkspaceState.Loading("Selected APK"),
-                    storageExplorer = it.storageExplorer.copy(isOpen = false),
-                    selectedClass = null,
-                    classSmaliSource = "",
-                    selectedMethod = null,
-                    disassembledMethod = emptyList(),
-                    selectedElf = null,
-                    hexEntryPath = null,
-                    hexLines = emptyList(),
-                    exportStatus = ExportStatus.Idle
-                )
-            }
+            resetInspectionUiState("Selected APK / Bundle")
             try {
                 val session = withContext(Dispatchers.IO) {
                     ApkArchiveParser.parseFromUri(ctx, uri)
@@ -422,20 +431,7 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
     fun loadSelfApk() {
         viewModelScope.launch {
             currentSession = null
-            _uiState.update {
-                it.copy(
-                    workspace = WorkspaceState.Loading("Palometa-self.apk"),
-                    storageExplorer = it.storageExplorer.copy(isOpen = false),
-                    selectedClass = null,
-                    classSmaliSource = "",
-                    selectedMethod = null,
-                    disassembledMethod = emptyList(),
-                    selectedElf = null,
-                    hexEntryPath = null,
-                    hexLines = emptyList(),
-                    exportStatus = ExportStatus.Idle
-                )
-            }
+            resetInspectionUiState("Palometa (self package)")
             try {
                 val session = withContext(Dispatchers.IO) {
                     ApkArchiveParser.parseSelfApk(getApplication())
@@ -459,6 +455,8 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
             includeDex = analysis.dexFiles.isNotEmpty(),
             includeNativeLibs = analysis.elfFiles.isNotEmpty(),
             includeDecodedManifest = analysis.manifest != null,
+            includeDecodedResources = true,
+            includeRawSplitApks = true,
             includeSigningMeta = true,
             includeGhidraScripts = true,
             selectedAbis = analysis.availableAbis.toSet()
@@ -472,16 +470,23 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
                 selectedDexIndex = 0,
                 dexSearchQuery = "",
                 selectedClass = null,
+                isLoadingClass = false,
+                classJavaSource = "",
                 classSmaliSource = "",
                 selectedMethod = null,
                 disassembledMethod = emptyList(),
                 selectedElf = null,
+                elfSymbolQuery = "",
+                selectedNativeSymbol = null,
+                nativeDecompilation = null,
+                isDecompilingNative = false,
                 stringSearchQuery = "",
                 leaksOnlyFilter = false,
                 stringCategoryFilter = null,
                 inspectEntrySearch = "",
-                hexEntryPath = null,
-                hexLines = emptyList(),
+                inspectSplitFilter = null,
+                decodedEntry = null,
+                isLoadingEntry = false,
                 exportConfig = initialConfig,
                 exportPreview = preview,
                 exportStatus = ExportStatus.Idle
@@ -494,6 +499,8 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 selectedDexIndex = index,
                 selectedClass = null,
+                isLoadingClass = false,
+                classJavaSource = "",
                 classSmaliSource = "",
                 selectedMethod = null,
                 disassembledMethod = emptyList()
@@ -505,11 +512,13 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(dexSearchQuery = query) }
     }
 
-    fun openDexClass(dexEntryName: String, cls: DexClassInfo?) {
+    fun openDexClass(dexKey: String, cls: DexClassInfo?) {
         if (cls == null) {
             _uiState.update {
                 it.copy(
                     selectedClass = null,
+                    isLoadingClass = false,
+                    classJavaSource = "",
                     classSmaliSource = "",
                     selectedMethod = null,
                     disassembledMethod = emptyList()
@@ -518,26 +527,42 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
             return
         }
         val session = currentSession
+        val targetDescriptor = cls.descriptor
+        _uiState.update {
+            it.copy(
+                selectedClass = cls,
+                isLoadingClass = true,
+                classJavaSource = "",
+                classSmaliSource = "",
+                selectedMethod = null,
+                disassembledMethod = emptyList()
+            )
+        }
         viewModelScope.launch {
-            val smali = withContext(Dispatchers.IO) {
-                session?.generateClassSmali(dexEntryName, cls) ?: ""
+            val breakdown = withContext(Dispatchers.IO) {
+                session?.loadClassBreakdown(dexKey, cls)
             }
-            _uiState.update {
-                it.copy(
-                    selectedClass = cls,
-                    classSmaliSource = smali,
-                    selectedMethod = null,
-                    disassembledMethod = emptyList()
-                )
+            _uiState.update { current ->
+                if (current.selectedClass?.descriptor != targetDescriptor) return@update current
+                if (breakdown == null) {
+                    current.copy(isLoadingClass = false)
+                } else {
+                    current.copy(
+                        selectedClass = breakdown.first,
+                        classJavaSource = breakdown.second,
+                        classSmaliSource = breakdown.third,
+                        isLoadingClass = false
+                    )
+                }
             }
         }
     }
 
-    fun openMethodDisassembly(dexEntryName: String, method: DexMethodInfo) {
+    fun openMethodDisassembly(dexKey: String, method: DexMethodInfo) {
         val session = currentSession ?: return
         viewModelScope.launch {
             val insns = withContext(Dispatchers.IO) {
-                session.disassembleMethod(dexEntryName, method)
+                session.disassembleMethod(dexKey, method)
             }
             _uiState.update {
                 it.copy(
@@ -555,7 +580,53 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectElf(elf: ElfAnalysis?) {
-        _uiState.update { it.copy(selectedElf = elf) }
+        _uiState.update {
+            it.copy(
+                selectedElf = elf,
+                elfSymbolQuery = "",
+                selectedNativeSymbol = null,
+                nativeDecompilation = null,
+                isDecompilingNative = false
+            )
+        }
+    }
+
+    fun updateElfSymbolQuery(query: String) {
+        _uiState.update { it.copy(elfSymbolQuery = query) }
+    }
+
+    fun openNativeSymbol(elf: ElfAnalysis, symbol: ElfSymbolInfo) {
+        val session = currentSession ?: return
+        val targetName = symbol.name
+        _uiState.update {
+            it.copy(
+                selectedNativeSymbol = symbol,
+                nativeDecompilation = null,
+                isDecompilingNative = true
+            )
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                session.decompileNativeSymbol(elf, symbol)
+            }
+            _uiState.update { current ->
+                if (current.selectedNativeSymbol?.name != targetName) return@update current
+                current.copy(
+                    nativeDecompilation = result,
+                    isDecompilingNative = false
+                )
+            }
+        }
+    }
+
+    fun closeNativeSymbol() {
+        _uiState.update {
+            it.copy(
+                selectedNativeSymbol = null,
+                nativeDecompilation = null,
+                isDecompilingNative = false
+            )
+        }
     }
 
     fun updateStringSearch(query: String) {
@@ -577,20 +648,43 @@ class DexScopeViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(inspectEntrySearch = query) }
     }
 
-    fun openHexViewer(entryPath: String) {
+    fun selectInspectSplitFilter(splitName: String?) {
+        _uiState.update {
+            val next = if (it.inspectSplitFilter == splitName) null else splitName
+            it.copy(inspectSplitFilter = next)
+        }
+    }
+
+    fun openArchiveEntry(entry: ApkEntryInfo) {
         val session = currentSession ?: return
+        _uiState.update {
+            it.copy(
+                isLoadingEntry = true,
+                decodedEntry = DecodedEntryContent(
+                    entryPath = entry.path,
+                    sourceSplitName = entry.sourceSplitName,
+                    formatLabel = "Decoding…",
+                    decodedText = null,
+                    hexLines = emptyList()
+                )
+            )
+        }
         viewModelScope.launch {
-            val lines = withContext(Dispatchers.IO) {
-                session.readEntryHexDump(entryPath, maxBytes = 8192)
+            val content = withContext(Dispatchers.IO) {
+                session.readDecodedEntry(entry)
             }
-            _uiState.update {
-                it.copy(hexEntryPath = entryPath, hexLines = lines)
+            _uiState.update { current ->
+                if (current.decodedEntry?.entryPath != entry.path) return@update current
+                current.copy(
+                    decodedEntry = content,
+                    isLoadingEntry = false
+                )
             }
         }
     }
 
-    fun closeHexViewer() {
-        _uiState.update { it.copy(hexEntryPath = null, hexLines = emptyList()) }
+    fun closeArchiveEntry() {
+        _uiState.update { it.copy(decodedEntry = null, isLoadingEntry = false) }
     }
 
     fun updateExportConfig(transform: (ExportConfig) -> ExportConfig) {

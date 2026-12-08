@@ -24,4 +24,14 @@
     <string name="cd_legal_info">MIT License and Authorized Use Disclaimer</string>
     <string name="action_legal_disclaimer">MIT License &amp; Authorized Use Disclaimer</string>
     <string name="cd_hero_illustration">School of tiny colorful piranhas nibbling a paper document and blueprint</string>
+    <string name="tos_title">Terms of Service &amp; Legal Notice</string>
+    <string name="tos_subtitle">PALOMETA · AUTHORIZED INSPECTION AGREEMENT</string>
+    <string name="tos_intro">Before using Palometa to unpack, decompile, disassemble, or export Android packages (.apk / .aab), please review and accept the following terms:</string>
+    <string name="tos_clause_authorized_use">Palometa is designed strictly for personal educational inspection of applications you own, or for auditing, debugging, and security research conducted under the explicit written permission, employment, or provision of the application holder, rights owner, or authorized bug-bounty program.</string>
+    <string name="tos_clause_prohibited">You may not use this tool to infringe intellectual property rights, bypass licensing, DRM, or paywalls, tamper with or redistribute third-party software without authorization, harvest private credentials, or violate any applicable law or third-party Terms of Service.</string>
+    <string name="tos_clause_liability">You are solely responsible for verifying that you hold legal authorization to inspect any package you load or export. Palometa is provided \"AS IS\" under the MIT License without warranty of any kind, and the author and contributors assume zero liability for misuse or exported artifacts.</string>
+    <string name="tos_clause_privacy">All parsing, Java/Smali decompilation, ARM64 disassembly, string scanning, and Ghidra exports run 100% locally on your device. No files, keys, or analytics are transmitted remotely.</string>
+    <string name="tos_checkbox_label">I confirm that I will use Palometa strictly for personal use on my own software or under the explicit authorization of the app holder/company, and I accept full legal responsibility.</string>
+    <string name="tos_accept">I Agree &amp; Continue</string>
+    <string name="tos_decline">Decline &amp; Exit</string>
 </resources>

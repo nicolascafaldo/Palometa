@@ -22,6 +22,19 @@ object StorageExplorerHelper {
     private const val PREFS_NAME = "palometa_storage_prefs"
     private const val KEY_TREE_URI = "mounted_tree_uri"
     private const val KEY_RECENT_APKS = "recent_apks"
+    private const val KEY_TOS_ACCEPTED_VERSION = "tos_accepted_version"
+    private const val CURRENT_TOS_VERSION = 1
+
+    fun hasAcceptedTos(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_TOS_ACCEPTED_VERSION, 0) >= CURRENT_TOS_VERSION
+
+    fun setTosAccepted(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_TOS_ACCEPTED_VERSION, CURRENT_TOS_VERSION)
+            .apply()
+    }
 
     val DOWNLOADS_ROOT_URI: Uri =
         Uri.parse("content://com.android.providers.downloads.documents/root/downloads")
@@ -73,7 +86,7 @@ object StorageExplorerHelper {
                     val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
                     while (cursor.moveToNext()) {
                         val name = cursor.getString(nameCol) ?: continue
-                        if (!name.endsWith(".apk", ignoreCase = true)) continue
+                        if (!isApkOrBundleName(name)) continue
                         val id = cursor.getLong(idCol)
                         val size = cursor.getLong(sizeCol)
                         val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
@@ -98,7 +111,7 @@ object StorageExplorerHelper {
             val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             if (downloadsDir != null && downloadsDir.exists() && downloadsDir.canRead()) {
                 downloadsDir.listFiles()
-                    ?.filter { it.isFile && it.name.endsWith(".apk", ignoreCase = true) && it.canRead() }
+                    ?.filter { it.isFile && isApkOrBundleName(it.name) && it.canRead() }
                     ?.sortedByDescending { it.lastModified() }
                     ?.forEach { file ->
                         val size = file.length()
@@ -249,10 +262,16 @@ object StorageExplorerHelper {
             val baseFile = if (basePath.isNotBlank()) File(basePath) else null
             val readable = baseFile != null && baseFile.exists() && baseFile.canRead()
             val baseSize = baseFile?.takeIf { readable }?.length() ?: 0L
-            val splitPaths = (appInfo.splitPublicSourceDirs ?: appInfo.splitSourceDirs)
-                ?.filterNotNull()
-                ?.filter { it.isNotBlank() }
-                ?: emptyList()
+            val splitPaths = ((appInfo.splitPublicSourceDirs ?: emptyArray()) + (appInfo.splitSourceDirs ?: emptyArray()))
+                .filterNotNull()
+                .filter { it.isNotBlank() }
+                .distinct()
+            val splitTotalSize = splitPaths.sumOf { p ->
+                val f = File(p)
+                if (f.exists() && f.canRead()) f.length() else 0L
+            }
+            val totalPackageSize = baseSize + splitTotalSize
+            val nativeLibDir = appInfo.nativeLibraryDir?.takeIf { it.isNotBlank() }
             val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
 
             items.add(
@@ -265,7 +284,9 @@ object StorageExplorerHelper {
                     splitApkPaths = splitPaths,
                     apkSizeBytes = baseSize,
                     isSystemApp = isSystem,
-                    canReadBaseApk = readable
+                    canReadBaseApk = readable,
+                    nativeLibraryDir = nativeLibDir,
+                    totalPackageSizeBytes = totalPackageSize
                 )
             )
         }
@@ -275,4 +296,10 @@ object StorageExplorerHelper {
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.appName }
         )
     }
+
+    private fun isApkOrBundleName(name: String): Boolean =
+        name.endsWith(".apk", ignoreCase = true) ||
+            name.endsWith(".aab", ignoreCase = true) ||
+            name.endsWith(".apks", ignoreCase = true) ||
+            name.endsWith(".xapk", ignoreCase = true)
 }

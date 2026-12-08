@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -20,12 +21,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -51,7 +55,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ApkAnalysis
-import com.example.model.HexDumpLine
+import com.example.model.ApkEntryInfo
+import com.example.model.DecodedEntryContent
 import com.example.model.StringFindingCategory
 import com.example.parser.BinaryFormatters
 import com.example.ui.components.StatusPill
@@ -68,23 +73,25 @@ fun ManifestHexScreen(
     leaksOnlyFilter: Boolean,
     stringCategoryFilter: StringFindingCategory?,
     entrySearch: String,
-    hexEntryPath: String?,
-    hexLines: List<HexDumpLine>,
+    splitFilter: String?,
+    decodedEntry: DecodedEntryContent?,
+    isLoadingEntry: Boolean,
     onStringSearchChange: (String) -> Unit,
     onToggleLeaksOnly: () -> Unit,
     onSelectStringCategory: (StringFindingCategory?) -> Unit,
     onEntrySearchChange: (String) -> Unit,
-    onOpenHexEntry: (String) -> Unit,
-    onCloseHexEntry: () -> Unit,
+    onSelectSplitFilter: (String?) -> Unit,
+    onOpenArchiveEntry: (ApkEntryInfo) -> Unit,
+    onCloseArchiveEntry: () -> Unit,
     onCopiedNotice: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (hexEntryPath != null) {
-        BackHandler { onCloseHexEntry() }
-        HexInspectorView(
-            entryPath = hexEntryPath,
-            lines = hexLines,
-            onBack = onCloseHexEntry,
+    if (decodedEntry != null) {
+        BackHandler { onCloseArchiveEntry() }
+        DecodedFileInspectorView(
+            content = decodedEntry,
+            isLoading = isLoadingEntry,
+            onBack = onCloseArchiveEntry,
             onCopiedNotice = onCopiedNotice,
             modifier = modifier
         )
@@ -111,7 +118,7 @@ fun ManifestHexScreen(
             Tab(
                 selected = activeTab == 2,
                 onClick = { activeTab = 2 },
-                text = { Text("Hex (${analysis.entries.size})") }
+                text = { Text("Files (${analysis.entries.size})") }
             )
         }
 
@@ -225,7 +232,7 @@ fun ManifestHexScreen(
                             )
                         }
                     }
-                    items(filteredStrings.take(500), key = { it.id }) { finding ->
+                    items(filteredStrings, key = { it.id }) { finding ->
                         TerminalCard(modifier = Modifier.widthIn(max = 760.dp)) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
@@ -296,7 +303,7 @@ fun ManifestHexScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "AndroidManifest.xml was not found in this archive.",
+                            text = "AndroidManifest.xml was not found in this package.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -368,12 +375,14 @@ fun ManifestHexScreen(
                                     }
                                     HorizontalDivider(color = syntax.borderSubtle)
                                     Spacer(modifier = Modifier.height(10.dp))
-                                    Text(
-                                        text = manifest.decodedXml,
-                                        style = MonoCodeStyle,
-                                        color = syntax.register,
-                                        modifier = Modifier.horizontalScroll(rememberScrollState())
-                                    )
+                                    SelectionContainer {
+                                        Text(
+                                            text = manifest.decodedXml,
+                                            style = MonoCodeStyle,
+                                            color = syntax.register,
+                                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -382,18 +391,24 @@ fun ManifestHexScreen(
             }
 
             else -> {
-                val filteredEntries = remember(analysis.entries, entrySearch) {
-                    if (entrySearch.isBlank()) analysis.entries
-                    else analysis.entries.filter {
-                        it.path.contains(entrySearch, ignoreCase = true) ||
-                            it.category.label.contains(entrySearch, ignoreCase = true)
+                val splitNames = remember(analysis.entries) {
+                    analysis.entries.map { it.sourceSplitName }.distinct()
+                }
+                val filteredEntries = remember(analysis.entries, entrySearch, splitFilter) {
+                    analysis.entries.filter { entry ->
+                        val splitOk = splitFilter == null || entry.sourceSplitName == splitFilter
+                        val qOk = entrySearch.isBlank() ||
+                            entry.path.contains(entrySearch, ignoreCase = true) ||
+                            entry.category.label.contains(entrySearch, ignoreCase = true) ||
+                            entry.sourceSplitName.contains(entrySearch, ignoreCase = true)
+                        splitOk && qOk
                     }
                 }
 
                 OutlinedTextField(
                     value = entrySearch,
                     onValueChange = onEntrySearchChange,
-                    placeholder = { Text("Search APK entries (e.g. .dex, .so, assets/)…") },
+                    placeholder = { Text("Search all ${analysis.entries.size} files (.xml, resources.pb/.arsc, .dex, .so, .pb)…") },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     trailingIcon = {
                         if (entrySearch.isNotEmpty()) {
@@ -412,18 +427,40 @@ fun ManifestHexScreen(
                         .testTag("archive_search_input")
                 )
 
+                if (splitNames.size > 1) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = splitFilter == null,
+                                onClick = { onSelectSplitFilter(null) },
+                                label = { Text("All APKs (${analysis.entries.size})", style = MonoLabelStyle) }
+                            )
+                        }
+                        items(splitNames) { splitName ->
+                            FilterChip(
+                                selected = splitFilter == splitName,
+                                onClick = { onSelectSplitFilter(splitName) },
+                                label = { Text(splitName, style = MonoLabelStyle) }
+                            )
+                        }
+                    }
+                }
+
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    items(filteredEntries.take(400), key = { it.path }) { entry ->
+                    items(filteredEntries, key = { it.uniqueKey }) { entry ->
                         TerminalCard(
                             modifier = Modifier
                                 .widthIn(max = 760.dp)
                                 .testTag("apk_entry_${entry.path}"),
-                            onClick = { onOpenHexEntry(entry.path) }
+                            onClick = { onOpenArchiveEntry(entry) }
                         ) {
                             Row(
                                 modifier = Modifier
@@ -441,9 +478,11 @@ fun ManifestHexScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${entry.category.label} · CRC32 ${entry.crc32Hex} · ${entry.compressionMethod}",
+                                        text = "${entry.sourceSplitName} · ${entry.category.label} · ${entry.compressionMethod}",
                                         style = MonoLabelStyle,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -461,16 +500,21 @@ fun ManifestHexScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HexInspectorView(
-    entryPath: String,
-    lines: List<HexDumpLine>,
+private fun DecodedFileInspectorView(
+    content: DecodedEntryContent,
+    isLoading: Boolean,
     onBack: () -> Unit,
     onCopiedNotice: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val syntax = LocalDexScopeSyntax.current
     val clipboard = LocalClipboardManager.current
+    val hasDecoded = !content.decodedText.isNullOrBlank()
+    var viewTab by rememberSaveable(content.entryPath, hasDecoded) {
+        mutableIntStateOf(if (hasDecoded) 0 else 1)
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -485,63 +529,123 @@ private fun HexInspectorView(
                     .minimumInteractiveComponentSize()
                     .testTag("hex_viewer_back")
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to archive entries")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to archive files")
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = entryPath.substringAfterLast('/'),
+                    text = content.entryPath.substringAfterLast('/'),
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "$entryPath · first ${lines.size * 16} bytes",
+                    text = "${content.sourceSplitName} · ${content.formatLabel}",
                     style = MonoLabelStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(
-                onClick = {
-                    val dump = lines.joinToString("\n") { "${it.offsetHex}  ${it.hexBytes}  |${it.asciiText}|" }
-                    clipboard.setText(AnnotatedString(dump))
-                    onCopiedNotice("Hex dump")
-                },
-                modifier = Modifier.minimumInteractiveComponentSize()
-            ) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy hex dump")
+            if (!isLoading) {
+                IconButton(
+                    onClick = {
+                        if (viewTab == 0 && hasDecoded) {
+                            clipboard.setText(AnnotatedString(content.decodedText.orEmpty()))
+                            onCopiedNotice(content.formatLabel)
+                        } else {
+                            val dump = content.hexLines.joinToString("\n") {
+                                "${it.offsetHex}  ${it.hexBytes}  |${it.asciiText}|"
+                            }
+                            clipboard.setText(AnnotatedString(dump))
+                            onCopiedNotice("Hex dump")
+                        }
+                    },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = "Copy file content")
+                }
             }
         }
 
-        HorizontalDivider(color = syntax.borderSubtle)
+        if (hasDecoded) {
+            PrimaryTabRow(selectedTabIndex = viewTab) {
+                Tab(
+                    selected = viewTab == 0,
+                    onClick = { viewTab = 0 },
+                    text = { Text("Decoded") }
+                )
+                Tab(
+                    selected = viewTab == 1,
+                    onClick = { viewTab = 1 },
+                    text = { Text("Hex Dump") }
+                )
+            }
+        } else {
+            HorizontalDivider(color = syntax.borderSubtle)
+        }
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .horizontalScroll(rememberScrollState()),
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            items(lines, key = { it.offsetHex }) { line ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
+        if (isLoading) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator()
                     Text(
-                        text = line.offsetHex,
-                        style = MonoCodeStyle,
-                        color = syntax.addressOffset,
-                        modifier = Modifier.width(84.dp)
+                        text = "Decoding ${content.entryPath}…",
+                        style = MonoLabelStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text(
-                        text = line.hexBytes,
-                        style = MonoCodeStyle,
-                        color = syntax.register,
-                        modifier = Modifier.width(420.dp)
-                    )
-                    Text(
-                        text = "|${line.asciiText}|",
-                        style = MonoCodeStyle,
-                        color = syntax.stringLiteral
-                    )
+                }
+            }
+            return
+        }
+
+        if (viewTab == 0 && hasDecoded) {
+            SelectionContainer {
+                Text(
+                    text = content.decodedText.orEmpty(),
+                    style = MonoCodeStyle,
+                    color = syntax.register,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                        .padding(16.dp)
+                        .testTag("decoded_entry_viewer")
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .horizontalScroll(rememberScrollState()),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                items(content.hexLines, key = { it.offsetHex }) { line ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = line.offsetHex,
+                            style = MonoCodeStyle,
+                            color = syntax.addressOffset,
+                            modifier = Modifier.width(84.dp)
+                        )
+                        Text(
+                            text = line.hexBytes,
+                            style = MonoCodeStyle,
+                            color = syntax.register,
+                            modifier = Modifier.width(420.dp)
+                        )
+                        Text(
+                            text = "|${line.asciiText}|",
+                            style = MonoCodeStyle,
+                            color = syntax.stringLiteral
+                        )
+                    }
                 }
             }
         }

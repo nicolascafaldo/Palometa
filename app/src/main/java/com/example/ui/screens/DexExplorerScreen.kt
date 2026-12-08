@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -58,6 +60,7 @@ import com.example.model.DexClassInfo
 import com.example.model.DexMethodInfo
 import com.example.model.DexSummary
 import com.example.parser.BinaryFormatters
+import com.example.parser.JavaSyntaxHighlighter
 import com.example.parser.SmaliSyntaxHighlighter
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
@@ -72,6 +75,8 @@ fun DexExplorerScreen(
     selectedDexIndex: Int,
     searchQuery: String,
     selectedClass: DexClassInfo?,
+    isLoadingClass: Boolean,
+    classJavaSource: String,
     classSmaliSource: String,
     selectedMethod: DexMethodInfo?,
     disassembledMethod: List<DalvikInstruction>,
@@ -92,7 +97,7 @@ fun DexExplorerScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "No classes*.dex entries found in this APK.",
+                text = "No classes*.dex entries found in this package.",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -105,7 +110,7 @@ fun DexExplorerScreen(
     if (selectedClass != null && selectedMethod != null) {
         BackHandler { onCloseMethod() }
         DalvikMethodDisassemblyView(
-            dexName = activeDex.entryName,
+            dexLabel = activeDex.displayLabel,
             cls = selectedClass,
             method = selectedMethod,
             instructions = disassembledMethod,
@@ -117,13 +122,15 @@ fun DexExplorerScreen(
     }
 
     if (selectedClass != null) {
-        BackHandler { onSelectClass(activeDex.entryName, null) }
+        BackHandler { onSelectClass(activeDex.dexKey, null) }
         DexClassDetailView(
-            dexName = activeDex.entryName,
+            dexLabel = activeDex.displayLabel,
             cls = selectedClass,
+            isLoadingClass = isLoadingClass,
+            javaSource = classJavaSource,
             smaliSource = classSmaliSource,
-            onBack = { onSelectClass(activeDex.entryName, null) },
-            onMethodClick = { method -> onSelectMethod(activeDex.entryName, method) },
+            onBack = { onSelectClass(activeDex.dexKey, null) },
+            onMethodClick = { method -> onSelectMethod(activeDex.dexKey, method) },
             onCopiedNotice = onCopiedNotice,
             modifier = modifier
         )
@@ -156,7 +163,7 @@ fun DexExplorerScreen(
                     FilterChip(
                         selected = idx == selectedDexIndex,
                         onClick = { onSelectDex(idx) },
-                        label = { Text(dex.entryName, style = MonoLabelStyle) }
+                        label = { Text(dex.displayLabel, style = MonoLabelStyle) }
                     )
                 }
             }
@@ -167,7 +174,7 @@ fun DexExplorerScreen(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchChange,
-            placeholder = { Text("Filter classes or descriptors for Smali…") },
+            placeholder = { Text("Search all ${activeDex.classes.size} classes for Java / Smali…") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
@@ -190,7 +197,7 @@ fun DexExplorerScreen(
             Tab(
                 selected = subTab == 0,
                 onClick = { subTab = 0 },
-                text = { Text("Classes & Smali (${filteredClasses.size})") }
+                text = { Text("Classes (${filteredClasses.size})") }
             )
             Tab(
                 selected = subTab == 1,
@@ -206,12 +213,12 @@ fun DexExplorerScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                items(filteredClasses.take(350), key = { it.index }) { cls ->
+                items(filteredClasses, key = { it.index }) { cls ->
                     TerminalCard(
                         modifier = Modifier
                             .widthIn(max = 760.dp)
                             .testTag("dex_class_card_${cls.index}"),
-                        onClick = { onSelectClass(activeDex.entryName, cls) }
+                        onClick = { onSelectClass(activeDex.dexKey, cls) }
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -238,7 +245,7 @@ fun DexExplorerScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 StatusPill(
-                                    text = "Smali · ${cls.totalMethods} mtd",
+                                    text = "Java / Smali · ${cls.totalMethods} mtd",
                                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
@@ -297,11 +304,13 @@ private fun DexHeaderStrip(dex: DexSummary, modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${dex.entryName} · DEX v${dex.version}",
+                    text = "${dex.displayLabel} · DEX v${dex.version}",
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "${BinaryFormatters.formatBytes(dex.fileSize.toLong())} · Adler32 ${dex.adler32Hex}",
@@ -328,8 +337,10 @@ private fun DexHeaderStrip(dex: DexSummary, modifier: Modifier = Modifier) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DexClassDetailView(
-    dexName: String,
+    dexLabel: String,
     cls: DexClassInfo,
+    isLoadingClass: Boolean,
+    javaSource: String,
     smaliSource: String,
     onBack: () -> Unit,
     onMethodClick: (DexMethodInfo) -> Unit,
@@ -340,6 +351,9 @@ private fun DexClassDetailView(
     val clipboard = LocalClipboardManager.current
     var classTab by rememberSaveable { mutableIntStateOf(0) }
     val allMethods = remember(cls) { cls.directMethods + cls.virtualMethods }
+    val highlightedJava = remember(javaSource, syntax) {
+        JavaSyntaxHighlighter.highlight(javaSource, syntax)
+    }
     val highlightedSmali = remember(smaliSource, syntax) {
         SmaliSyntaxHighlighter.highlight(smaliSource, syntax)
     }
@@ -367,24 +381,29 @@ private fun DexClassDetailView(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "$dexName · ${cls.descriptor}",
+                    text = "$dexLabel · ${cls.descriptor}",
                     style = MonoLabelStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (classTab == 0 && smaliSource.isNotEmpty()) {
+            if (!isLoadingClass && (classTab == 0 && javaSource.isNotEmpty() || classTab == 1 && smaliSource.isNotEmpty())) {
                 IconButton(
                     onClick = {
-                        clipboard.setText(AnnotatedString(smaliSource))
-                        onCopiedNotice("Smali source")
+                        if (classTab == 0) {
+                            clipboard.setText(AnnotatedString(javaSource))
+                            onCopiedNotice("Decompiled Java")
+                        } else {
+                            clipboard.setText(AnnotatedString(smaliSource))
+                            onCopiedNotice("Smali source")
+                        }
                     },
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .testTag("copy_smali_button")
+                        .testTag("copy_decompiled_class_button")
                 ) {
-                    Icon(Icons.Filled.ContentCopy, contentDescription = "Copy Smali source")
+                    Icon(Icons.Filled.ContentCopy, contentDescription = "Copy source")
                 }
             }
         }
@@ -393,130 +412,175 @@ private fun DexClassDetailView(
             Tab(
                 selected = classTab == 0,
                 onClick = { classTab = 0 },
-                text = { Text("Smali Source") }
+                text = { Text("Decompiled Java") }
             )
             Tab(
                 selected = classTab == 1,
                 onClick = { classTab = 1 },
-                text = { Text("Methods (${allMethods.size})") }
+                text = { Text("Smali") }
+            )
+            Tab(
+                selected = classTab == 2,
+                onClick = { classTab = 2 },
+                text = { Text("Methods (${cls.totalMethods})") }
             )
         }
 
-        if (classTab == 0) {
-            SelectionContainer {
-                Text(
-                    text = highlightedSmali,
-                    style = MonoCodeStyle,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                        .padding(16.dp)
-                        .testTag("smali_code_viewer")
-                )
-            }
-        } else {
-            LazyColumn(
+        if (isLoadingClass) {
+            Box(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                contentAlignment = Alignment.Center
             ) {
-                item {
-                    TerminalCard(modifier = Modifier.widthIn(max = 760.dp)) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "Class Metadata",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text("Package: ${cls.packageName}", style = MonoLabelStyle)
-                            Text("Superclass: ${cls.superClass}", style = MonoLabelStyle)
-                            Text("Access: ${cls.accessFlags.ifBlank { "package-private" }}", style = MonoLabelStyle)
-                            cls.sourceFile?.let {
-                                Text("Source File: $it", style = MonoLabelStyle)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        text = "Decompiling Dalvik bytecode to Java & Smali…",
+                        style = MonoLabelStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            return
+        }
+
+        when (classTab) {
+            0 -> {
+                SelectionContainer {
+                    Text(
+                        text = highlightedJava,
+                        style = MonoCodeStyle,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState())
+                            .padding(16.dp)
+                            .testTag("java_decompiled_viewer")
+                    )
+                }
+            }
+
+            1 -> {
+                SelectionContainer {
+                    Text(
+                        text = highlightedSmali,
+                        style = MonoCodeStyle,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState())
+                            .padding(16.dp)
+                            .testTag("smali_code_viewer")
+                    )
+                }
+            }
+
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    item {
+                        TerminalCard(modifier = Modifier.widthIn(max = 760.dp)) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Class Metadata",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text("Package: ${cls.packageName}", style = MonoLabelStyle)
+                                Text("Superclass: ${cls.superClass}", style = MonoLabelStyle)
+                                Text("Access: ${cls.accessFlags.ifBlank { "package-private" }}", style = MonoLabelStyle)
+                                cls.sourceFile?.let {
+                                    Text("Source File: $it", style = MonoLabelStyle)
+                                }
+                                Text(
+                                    "Fields: ${cls.staticFieldsCount} static, ${cls.instanceFieldsCount} instance",
+                                    style = MonoLabelStyle
+                                )
                             }
+                        }
+                    }
+
+                    if (allMethods.isEmpty()) {
+                        item {
                             Text(
-                                "Fields: ${cls.staticFieldsCount} static, ${cls.instanceFieldsCount} instance",
-                                style = MonoLabelStyle
+                                text = "No methods defined in class_data_item.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                }
 
-                if (allMethods.isEmpty()) {
-                    item {
-                        Text(
-                            text = "No methods defined in class_data_item.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                items(allMethods, key = { "${it.isDirect}_${it.methodIndex}" }) { method ->
-                    val hasBytecode = method.codeOffset > 0 && method.insnsSizeWords > 0
-                    TerminalCard(
-                        modifier = Modifier
-                            .widthIn(max = 760.dp)
-                            .testTag("dex_method_${method.methodIndex}"),
-                        onClick = if (hasBytecode) ({ onMethodClick(method) }) else null
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                    items(allMethods, key = { "${it.isDirect}_${it.methodIndex}" }) { method ->
+                        val hasBytecode = method.codeOffset > 0 && method.insnsSizeWords > 0
+                        TerminalCard(
+                            modifier = Modifier
+                                .widthIn(max = 760.dp)
+                                .testTag("dex_method_${method.methodIndex}"),
+                            onClick = if (hasBytecode) ({ onMethodClick(method) }) else null
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = method.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                StatusPill(
-                                    text = if (hasBytecode) "${method.insnsSizeWords} words" else "abstract/native",
-                                    containerColor = if (hasBytecode) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    },
-                                    contentColor = if (hasBytecode) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                            Text(
-                                text = "${method.accessFlags} ${method.prototype}".trim(),
-                                style = MonoCodeStyle,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (hasBytecode) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Code,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Text(
-                                        text = "Tap for raw hex + Dalvik opcodes (regs=${method.registersSize}, ins=${method.insSize})",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.secondary
+                                        text = method.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                    StatusPill(
+                                        text = if (hasBytecode) "${method.insnsSizeWords} words" else "abstract/native",
+                                        containerColor = if (hasBytecode) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        },
+                                        contentColor = if (hasBytecode) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                                Text(
+                                    text = "${method.accessFlags} ${method.prototype}".trim(),
+                                    style = MonoCodeStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (hasBytecode) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Code,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Tap for raw hex + Dalvik opcodes (regs=${method.registersSize}, ins=${method.insSize})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -529,7 +593,7 @@ private fun DexClassDetailView(
 
 @Composable
 private fun DalvikMethodDisassemblyView(
-    dexName: String,
+    dexLabel: String,
     cls: DexClassInfo,
     method: DexMethodInfo,
     instructions: List<DalvikInstruction>,
@@ -563,7 +627,7 @@ private fun DalvikMethodDisassemblyView(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "$dexName · regs=${method.registersSize} ins=${method.insSize} outs=${method.outsSize} · ${instructions.size} ops",
+                    text = "$dexLabel · regs=${method.registersSize} ins=${method.insSize} outs=${method.outsSize} · ${instructions.size} ops",
                     style = MonoLabelStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

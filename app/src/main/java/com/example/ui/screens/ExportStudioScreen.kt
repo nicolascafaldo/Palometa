@@ -74,6 +74,8 @@ fun ExportStudioScreen(
     onToggleDex: (Boolean) -> Unit,
     onToggleNative: (Boolean) -> Unit,
     onToggleManifest: (Boolean) -> Unit,
+    onToggleResources: (Boolean) -> Unit,
+    onToggleRawApks: (Boolean) -> Unit,
     onToggleSigning: (Boolean) -> Unit,
     onToggleScripts: (Boolean) -> Unit,
     onToggleAbi: (String) -> Unit,
@@ -100,8 +102,8 @@ fun ExportStudioScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     SectionLabel(
-                        title = "Ghidra Workstation Bundle",
-                        subtitle = "Package extracted DEX, native .so libraries, decoded XML, and headless import scripts"
+                        title = "Complete Multi-Split Ghidra Bundle",
+                        subtitle = "Package all splits, DEXs, native .so libraries, decoded XML/ARSC, and headless Ghidra scripts"
                     )
 
                     OutlinedTextField(
@@ -115,7 +117,7 @@ fun ExportStudioScreen(
                     )
 
                     ExportToggleRow(
-                        title = "Dalvik DEX Bytecode",
+                        title = "Dalvik DEX Bytecode (All Splits)",
                         subtitle = "${analysis.dexFiles.size} DEX files · ${BinaryFormatters.formatBytes(analysis.totalDexBytes)}",
                         checked = config.includeDex,
                         enabled = analysis.dexFiles.isNotEmpty(),
@@ -145,11 +147,25 @@ fun ExportStudioScreen(
                     }
 
                     ExportToggleRow(
-                        title = "Decoded AndroidManifest.xml",
-                        subtitle = "Plaintext UTF-8 manifest XML",
+                        title = "Decoded AndroidManifest.xml (Base + Splits)",
+                        subtitle = "Plaintext UTF-8 decoded manifests",
                         checked = config.includeDecodedManifest,
                         enabled = analysis.manifest != null,
                         onCheckedChange = onToggleManifest
+                    )
+                    ExportToggleRow(
+                        title = "Decoded res/**/*.xml & resources.arsc",
+                        subtitle = "Decoded binary resource XMLs and ARSC table summary",
+                        checked = config.includeDecodedResources,
+                        enabled = true,
+                        onCheckedChange = onToggleResources
+                    )
+                    ExportToggleRow(
+                        title = "Original Base & Split APKs (adb pull parity)",
+                        subtitle = "${analysis.totalSplitCount} APK${if (analysis.totalSplitCount > 1) "s" else ""} · ${BinaryFormatters.formatBytes(analysis.fileSizeBytes)}",
+                        checked = config.includeRawSplitApks,
+                        enabled = true,
+                        onCheckedChange = onToggleRawApks
                     )
                     ExportToggleRow(
                         title = "Signing & META-INF Artifacts",

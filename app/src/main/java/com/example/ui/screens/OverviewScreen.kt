@@ -94,7 +94,7 @@ fun OverviewScreen(
                             )
                         }
                         StatusPill(
-                            text = "${analysis.entries.size} entries",
+                            text = "${analysis.entries.size} files · ${analysis.totalSplitCount} APK${if (analysis.totalSplitCount > 1) "s" else ""}",
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -128,15 +128,54 @@ fun OverviewScreen(
                     HorizontalDivider(color = syntax.borderSubtle)
 
                     CopyableKeyValueRow(
-                        label = "SHA-256",
+                        label = "SHA-256 (base)",
                         value = analysis.sha256,
                         onCopied = onCopiedNotice
                     )
                     CopyableKeyValueRow(
-                        label = "MD5",
+                        label = "MD5 (base)",
                         value = analysis.md5,
                         onCopied = onCopiedNotice
                     )
+                }
+            }
+        }
+
+        if (analysis.splits.isNotEmpty()) {
+            item {
+                TerminalCard(modifier = Modifier.widthIn(max = 760.dp)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SectionLabel(
+                            title = "Pulled Package APKs (${analysis.splits.size})",
+                            subtitle = "Full base.apk + all installed ABI/density/feature splits"
+                        )
+                        analysis.splits.forEach { split ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = split.splitName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (split.isBase) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${BinaryFormatters.formatBytes(split.fileSizeBytes)} · ${split.entryCount} files",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

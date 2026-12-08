@@ -120,17 +120,35 @@ object ElfParser {
         }
     }
 
-    fun parse(entryPath: String, bytes: ByteArray): ElfAnalysis? =
-        parseSource(entryPath, ByteArrayElfSource(bytes))
+    fun parse(
+        entryPath: String,
+        bytes: ByteArray,
+        sourceSplitName: String = "base.apk",
+        sourceApkPath: String = "",
+        directFilePath: String? = null
+    ): ElfAnalysis? =
+        parseSource(entryPath, ByteArrayElfSource(bytes), sourceSplitName, sourceApkPath, directFilePath)
 
-    fun parseFile(entryPath: String, file: File): ElfAnalysis? {
+    fun parseFile(
+        entryPath: String,
+        file: File,
+        sourceSplitName: String = "base.apk",
+        sourceApkPath: String = "",
+        directFilePath: String? = null
+    ): ElfAnalysis? {
         if (!file.exists() || file.length() < 52) return null
         return RandomAccessFile(file, "r").use { raf ->
-            parseSource(entryPath, RafElfSource(raf))
+            parseSource(entryPath, RafElfSource(raf), sourceSplitName, sourceApkPath, directFilePath)
         }
     }
 
-    private fun parseSource(entryPath: String, src: ElfSource): ElfAnalysis? {
+    private fun parseSource(
+        entryPath: String,
+        src: ElfSource,
+        sourceSplitName: String,
+        sourceApkPath: String,
+        directFilePath: String?
+    ): ElfAnalysis? {
         if (src.size < 52) return null
         if (src.u8At(0) != 0x7F ||
             src.u8At(1) != 'E'.code ||
@@ -185,7 +203,7 @@ object ElfParser {
             shStrNdx = shStrNdx
         )
 
-        val symbols = parseDynamicSymbols(
+        val symbols = parseAllSymbols(
             src = src,
             is64 = is64,
             shOff = shOff,
@@ -216,7 +234,10 @@ object ElfParser {
             sections = sections,
             dynamicSymbols = symbols,
             jniExports = jniExports,
-            hasJniOnLoad = hasJniOnLoad
+            hasJniOnLoad = hasJniOnLoad,
+            sourceSplitName = sourceSplitName,
+            sourceApkPath = sourceApkPath,
+            directFilePath = directFilePath
         )
     }
 
@@ -292,12 +313,14 @@ object ElfParser {
                 flags = buildSectionFlags(raw.flags),
                 addrHex = String.format(Locale.US, "0x%08X", raw.addr),
                 offsetHex = String.format(Locale.US, "0x%08X", raw.offset),
-                sizeBytes = raw.size
+                sizeBytes = raw.size,
+                vaddr = raw.addr,
+                fileOffset = raw.offset
             )
         }
     }
 
-    private fun parseDynamicSymbols(
+    private fun parseAllSymbols(
         src: ElfSource,
         is64: Boolean,
         shOff: Long,
@@ -305,11 +328,41 @@ object ElfParser {
         shNum: Int,
         sections: List<ElfSectionInfo>
     ): List<ElfSymbolInfo> {
-        val dynSymSecIdx = sections.indexOfFirst { it.name == ".dynsym" || it.typeName == "DYNSYM" }
-        if (dynSymSecIdx < 0) return emptyList()
+        val seen = HashSet<String>()
+        val combined = ArrayList<ElfSymbolInfo>()
 
-        val base = shOff + dynSymSecIdx.toLong() * shEntSize
-        if (base < 0 || base + shEntSize > src.size) return emptyList()
+        val targetIndices = sections.mapIndexedNotNull { idx, sec ->
+            if (sec.name == ".dynsym" || sec.typeName == "DYNSYM" ||
+                sec.name == ".symtab" || sec.typeName == "SYMTAB"
+            ) idx else null
+        }
+
+        for (secIdx in targetIndices) {
+            parseSymbolSection(src, is64, shOff, shEntSize, shNum, secIdx, sections, seen, combined)
+            if (combined.size >= 6000) break
+        }
+
+        return combined.sortedWith(
+            compareByDescending<ElfSymbolInfo> { it.isJni }
+                .thenByDescending { it.canDisassemble }
+                .thenByDescending { it.isExported }
+                .thenBy { it.name }
+        )
+    }
+
+    private fun parseSymbolSection(
+        src: ElfSource,
+        is64: Boolean,
+        shOff: Long,
+        shEntSize: Int,
+        shNum: Int,
+        symSecIdx: Int,
+        sections: List<ElfSectionInfo>,
+        seen: HashSet<String>,
+        result: MutableList<ElfSymbolInfo>
+    ) {
+        val base = shOff + symSecIdx.toLong() * shEntSize
+        if (base < 0 || base + shEntSize > src.size) return
 
         val symOffset: Long
         val symSize: Long
@@ -328,9 +381,9 @@ object ElfParser {
             symEntSize = src.u32At(base + 36).let { if (it > 0) it else 16L }
         }
 
-        if (linkIdx < 0 || linkIdx >= shNum) return emptyList()
+        if (linkIdx < 0 || linkIdx >= shNum) return
         val strSecBase = shOff + linkIdx.toLong() * shEntSize
-        if (strSecBase < 0 || strSecBase + shEntSize > src.size) return emptyList()
+        if (strSecBase < 0 || strSecBase + shEntSize > src.size) return
         val dynStrOffset = if (is64) src.u64At(strSecBase + 24) else src.u32At(strSecBase + 16)
         val dynStrSize = if (is64) src.u64At(strSecBase + 32) else src.u32At(strSecBase + 20)
         val cachedDynStr = if (dynStrOffset >= 0 && dynStrSize in 1L..(4L * 1024L * 1024L)) {
@@ -339,24 +392,27 @@ object ElfParser {
             null
         }
 
-        val count = (symSize / symEntSize).toInt().coerceIn(0, 4000)
-        val result = ArrayList<ElfSymbolInfo>()
+        val count = (symSize / symEntSize).toInt().coerceIn(0, 6000)
 
         for (i in 0 until count) {
+            if (result.size >= 6000) break
             val pos = symOffset + i * symEntSize
             if (pos < 0 || pos + symEntSize > src.size) break
             val stName: Int
             val stInfo: Int
             val stShndx: Int
             val stValue: Long
+            val stSize: Long
             if (is64) {
                 stName = src.i32At(pos)
                 stInfo = src.u8At(pos + 4)
                 stShndx = src.u16At(pos + 6)
                 stValue = src.u64At(pos + 8)
+                stSize = src.u64At(pos + 16)
             } else {
                 stName = src.i32At(pos)
                 stValue = src.u32At(pos + 4)
+                stSize = src.u32At(pos + 8)
                 stInfo = src.u8At(pos + 12)
                 stShndx = src.u16At(pos + 14)
             }
@@ -364,11 +420,20 @@ object ElfParser {
             if (stName <= 0) continue
             val name = cachedDynStr?.readCStringAt(stName) ?: src.readCStringAt(dynStrOffset + stName)
             if (name.isEmpty()) continue
+            if (!seen.add("$name@$stValue")) continue
 
             val bind = (stInfo shr 4) and 0xF
             val type = stInfo and 0xF
-            val isExported = stShndx != 0 && (bind == 1 || bind == 2)
+            val isExported = stShndx != 0 && stShndx < 0xFF00 && (bind == 1 || bind == 2)
             val isJni = name.startsWith("Java_") || name == "JNI_OnLoad" || name == "JNI_OnUnload"
+
+            val ownerSection = sections.getOrNull(stShndx)
+            val mappedFileOffset = if (ownerSection != null && stValue >= ownerSection.vaddr) {
+                val delta = stValue - ownerSection.vaddr
+                if (delta < ownerSection.sizeBytes) ownerSection.fileOffset + delta else -1L
+            } else {
+                -1L
+            }
 
             result.add(
                 ElfSymbolInfo(
@@ -388,22 +453,20 @@ object ElfParser {
                     },
                     isExported = isExported,
                     isJni = isJni,
-                    valueHex = String.format(Locale.US, "0x%X", stValue)
+                    valueHex = String.format(Locale.US, "0x%X", stValue),
+                    vaddr = stValue,
+                    sizeBytes = stSize,
+                    fileOffset = mappedFileOffset,
+                    sectionName = ownerSection?.name ?: ""
                 )
             )
         }
-
-        // Put JNI and exported functions near the top
-        return result.sortedWith(
-            compareByDescending<ElfSymbolInfo> { it.isJni }
-                .thenByDescending { it.isExported }
-                .thenBy { it.name }
-        )
     }
 
     private fun extractAbiFromPath(path: String): String {
         val parts = path.split('/')
-        return if (parts.size >= 3 && parts[0] == "lib") parts[1] else "unknown"
+        val libIdx = parts.indexOf("lib")
+        return if (libIdx >= 0 && libIdx + 2 < parts.size) parts[libIdx + 1] else "unknown"
     }
 
     private fun mapElfType(eType: Int): String = when (eType) {

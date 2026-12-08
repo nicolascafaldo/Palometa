@@ -152,12 +152,12 @@ fun StorageExplorerOverlay(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "APK & Installed Apps Browser",
+                        text = "APK, AAB & Installed Apps Browser",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Inspect installed apps or open .apk files from Downloads and storage",
+                        text = "Inspect installed apps or open .apk, .aab, .apks & .xapk files from storage",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -207,8 +207,8 @@ fun StorageExplorerOverlay(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             SectionLabel(
-                                title = "Select APK File",
-                                subtitle = "Use Pick from Downloads to choose any .apk in your Downloads folder"
+                                title = "Select APK or AAB File",
+                                subtitle = "Pick any .apk, .aab (App Bundle), .apks, or .xapk file from Downloads"
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -284,7 +284,7 @@ fun StorageExplorerOverlay(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Downloads (.apk)",
+                                    text = "Downloads (.apk / .aab)",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
@@ -327,7 +327,7 @@ fun StorageExplorerOverlay(
                                             }
                                         }
                                         StatusPill(
-                                            text = "APK",
+                                            text = if (item.name.endsWith(".aab", ignoreCase = true)) "AAB" else "APK",
                                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
@@ -439,7 +439,7 @@ fun StorageExplorerOverlay(
                                 FilterChip(
                                     selected = state.apkOnlyFilter,
                                     onClick = onToggleApkOnlyFilter,
-                                    label = { Text(".apk only", style = MonoLabelStyle) }
+                                    label = { Text(".apk / .aab only", style = MonoLabelStyle) }
                                 )
                             }
 
@@ -562,7 +562,7 @@ fun StorageExplorerOverlay(
                                     }
                                     if (item.isApk) {
                                         StatusPill(
-                                            text = "APK",
+                                            text = if (item.name.endsWith(".aab", ignoreCase = true)) "AAB" else "APK",
                                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
@@ -648,7 +648,7 @@ private fun InstalledAppsTabContent(
                 }
 
                 Text(
-                    text = "Discovers launchable installed apps via targeted Android <queries> visibility without broad package permissions. Tapping an app loads its base.apk for Smali, string & ELF inspection.",
+                    text = "Pulls the complete installed package (base.apk + all split APKs + extracted native .so libraries) directly for full Java/Smali, ARM64 Pseudo-C, resource & Ghidra inspection.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -759,12 +759,12 @@ private fun InstalledAppsTabContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val splitNote = if (app.splitApkPaths.isNotEmpty()) {
-                                " · +${app.splitApkPaths.size} split"
+                                " · base + ${app.splitApkPaths.size} splits"
                             } else {
-                                ""
+                                " · single APK"
                             }
                             Text(
-                                text = "v${app.versionName} · ${BinaryFormatters.formatBytes(app.apkSizeBytes)}$splitNote",
+                                text = "v${app.versionName} · ${BinaryFormatters.formatBytes(app.totalPackageSizeBytes)}$splitNote",
                                 style = MonoLabelStyle,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

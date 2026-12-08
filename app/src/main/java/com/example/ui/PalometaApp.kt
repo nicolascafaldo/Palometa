@@ -82,6 +82,7 @@ import com.example.ui.screens.ExportStudioScreen
 import com.example.ui.screens.ManifestHexScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.screens.StorageExplorerOverlay
+import com.example.ui.screens.TosLegalScreen
 import com.example.ui.theme.DexScopeTheme
 import com.example.ui.theme.MonoLabelStyle
 import com.example.viewmodel.DexScopeViewModel
@@ -194,6 +195,14 @@ fun PalometaApp(
     }
 
     DexScopeTheme(darkTheme = uiState.darkTheme) {
+        if (!uiState.tosAccepted) {
+            TosLegalScreen(
+                onAccept = viewModel::acceptTermsOfService,
+                onDecline = { (context as? Activity)?.finishAffinity() }
+            )
+            return@DexScopeTheme
+        }
+
         val currentBackStack by navController.currentBackStackEntryAsState()
         val currentRoute = currentBackStack?.destination?.route ?: ROUTE_OVERVIEW
         val readyAnalysis = (uiState.workspace as? WorkspaceState.Ready)?.analysis
@@ -381,6 +390,8 @@ fun PalometaApp(
                                             selectedDexIndex = uiState.selectedDexIndex,
                                             searchQuery = uiState.dexSearchQuery,
                                             selectedClass = uiState.selectedClass,
+                                            isLoadingClass = uiState.isLoadingClass,
+                                            classJavaSource = uiState.classJavaSource,
                                             classSmaliSource = uiState.classSmaliSource,
                                             selectedMethod = uiState.selectedMethod,
                                             disassembledMethod = uiState.disassembledMethod,
@@ -396,7 +407,15 @@ fun PalometaApp(
                                         ElfInspectorScreen(
                                             analysis = analysis,
                                             selectedElf = uiState.selectedElf,
-                                            onSelectElf = viewModel::selectElf
+                                            symbolQuery = uiState.elfSymbolQuery,
+                                            selectedNativeSymbol = uiState.selectedNativeSymbol,
+                                            nativeDecompilation = uiState.nativeDecompilation,
+                                            isDecompilingNative = uiState.isDecompilingNative,
+                                            onSelectElf = viewModel::selectElf,
+                                            onSymbolQueryChange = viewModel::updateElfSymbolQuery,
+                                            onSelectSymbol = viewModel::openNativeSymbol,
+                                            onCloseSymbol = viewModel::closeNativeSymbol,
+                                            onCopiedNotice = showCopiedToast
                                         )
                                     }
                                     composable(ROUTE_INSPECT) {
@@ -406,14 +425,16 @@ fun PalometaApp(
                                             leaksOnlyFilter = uiState.leaksOnlyFilter,
                                             stringCategoryFilter = uiState.stringCategoryFilter,
                                             entrySearch = uiState.inspectEntrySearch,
-                                            hexEntryPath = uiState.hexEntryPath,
-                                            hexLines = uiState.hexLines,
+                                            splitFilter = uiState.inspectSplitFilter,
+                                            decodedEntry = uiState.decodedEntry,
+                                            isLoadingEntry = uiState.isLoadingEntry,
                                             onStringSearchChange = viewModel::updateStringSearch,
                                             onToggleLeaksOnly = viewModel::toggleLeaksOnlyFilter,
                                             onSelectStringCategory = viewModel::selectStringCategoryFilter,
                                             onEntrySearchChange = viewModel::updateInspectSearch,
-                                            onOpenHexEntry = viewModel::openHexViewer,
-                                            onCloseHexEntry = viewModel::closeHexViewer,
+                                            onSelectSplitFilter = viewModel::selectInspectSplitFilter,
+                                            onOpenArchiveEntry = viewModel::openArchiveEntry,
+                                            onCloseArchiveEntry = viewModel::closeArchiveEntry,
                                             onCopiedNotice = showCopiedToast
                                         )
                                     }
@@ -434,6 +455,12 @@ fun PalometaApp(
                                             },
                                             onToggleManifest = { v ->
                                                 viewModel.updateExportConfig { it.copy(includeDecodedManifest = v) }
+                                            },
+                                            onToggleResources = { v ->
+                                                viewModel.updateExportConfig { it.copy(includeDecodedResources = v) }
+                                            },
+                                            onToggleRawApks = { v ->
+                                                viewModel.updateExportConfig { it.copy(includeRawSplitApks = v) }
                                             },
                                             onToggleSigning = { v ->
                                                 viewModel.updateExportConfig { it.copy(includeSigningMeta = v) }
